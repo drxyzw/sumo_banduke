@@ -38,6 +38,9 @@ def assign_to_slots(cont: pd.DataFrame, slots: pd.DataFrame, order: np.ndarray) 
     out["pred_side"] = avail["side"].to_numpy()
     out["pred_division"] = avail["division"].to_numpy()
     out["pred_model_div"] = avail["model_div"].to_numpy()
+    for c in ("cat_level", "key"):          # κ 指標用: 半枚単位のスロット位置 (階級, 枚数, 東西) の通し番号と並べ替えキー
+        if c in avail:
+            out[f"pred_{c}"] = avail[c].to_numpy()
     # 実際の順位 (継続力士の中での順序)
     act = out["n_banzuke_order"].rank(method="first").astype(int) - 1
     out["act_idx"] = act.to_numpy()

@@ -112,14 +112,34 @@ def status_groups(tr, mode, promo_prob=None):
     return grp
 
 
+def slot_keys(slots: pd.DataFrame) -> pd.DataFrame:
+    """1場所分のスロット表に key と cat_level を足す。
+
+    key = 階級*10000 + 枚数*2 + (西=1)。横綱・大関・関脇・小結も枚数・東西を区別する (張出は枚数2などで別の半枚位置)。
+    cat_level = その番付に実在する key を上から数えた 0 始まりの通し番号 (= 半枚単位の位置、東西別)。
+    """
+    s = slots.copy()
+    s["key"] = s["class_idx"] * 10000 + s["rank_number"].fillna(1).astype(int) * 2 + (s["side"] == "West").astype(int)
+    s["cat_level"] = s["key"].rank(method="dense").astype(int) - 1
+    return s
+
+
 def assess(tr, st, preds, scale, status_mode, promo_prob=None, start="196501"):
     """各対象場所で割り当て→行ごとの結果を返す (model, status_mode ごと)。"""
     st_by = {b: g for b, g in st.groupby("basho_id")}
     rows = []
     grp_all = status_groups(tr, status_mode, promo_prob)
     for tb, cont in tr[tr.n_basho_id >= start].groupby("n_basho_id"):
-        slots = st_by[tb]
+        slots = slot_keys(st_by[tb])
         pos = tr.index.get_indexer(cont.index)
+        by_r = slots.set_index("rikishi_id")
+        dmm = slots.groupby("division")["cat_level"].agg(["min", "max"])
+        cont = cont.copy()
+        cont["act_cat"] = cont["rikishi_id"].map(by_r["cat_level"])
+        cont["act_key"] = cont["rikishi_id"].map(by_r["key"])
+        cont["act_dmin"] = cont["n_division"].map(dmm["min"])
+        cont["act_dmax"] = cont["n_division"].map(dmm["max"])
+        cont["t_key"] = cont["class_idx"] * 10000 + cont["rank_number"].fillna(1).astype(int) * 2 + (cont["side"] == "West").astype(int)
         for m, p in preds.items():
             if np.isnan(p[pos]).any():
                 continue
@@ -135,7 +155,8 @@ def assess(tr, st, preds, scale, status_mode, promo_prob=None, start="196501"):
             res["status"] = status_mode
             rows.append(res[["n_basho_id", "rikishi_id", "model", "status", "pred_idx", "act_idx", "pred_slot_order", "n_banzuke_order",
                              "pred_rank_name", "pred_rank_number", "pred_side", "n_rank_name", "n_rank_number", "n_side",
-                             "n_division", "n_model_div", "pred_division", "pred_model_div"]])
+                             "n_division", "n_model_div", "pred_division", "pred_model_div",
+                             "division", "class_idx", "pred_cat_level", "pred_key", "act_cat", "act_key", "act_dmin", "act_dmax", "t_key"]])
     return pd.concat(rows, ignore_index=True)
 
 

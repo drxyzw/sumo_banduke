@@ -6,6 +6,8 @@ try:
     import numpy as np
     import pandas as pd
     from banzuke_model.assign import assign_to_slots, order_continuing
+    from banzuke_model.metrics import kappa_unweighted, lwk_scores, movement_categories, qwk_scores
+    from banzuke_model.evaluate import slot_keys
     from banzuke_model.positions import add_positions
     from banzuke_model.status import rule_ozeki_demoted, rule_promote_ozeki
     HAVE = True
@@ -91,6 +93,49 @@ class StatusRuleTest(unittest.TestCase):
                            "wins": [10, 9, 10, 11], "sanyaku_n3": [1, 1, 1, 1], "sanyaku_w3": [10, 9, 10, 11]})
         # 1行目: 陥落翌場所に10勝 → 復帰。2行目: 9勝で不可。3行目: 制度前。4行目: 小結(関脇でない)は特例の対象外
         self.assertEqual(rule_promote_ozeki(df).tolist(), [True, False, False, False])
+
+
+@unittest.skipUnless(HAVE, "pandas/numpy が必要")
+class MetricTest(unittest.TestCase):
+    def test_qwk_matches_sklearn_and_basic_properties(self):
+        from sklearn.metrics import cohen_kappa_score
+        rng = np.random.RandomState(0)
+        a = rng.randint(0, 12, 300)
+        p = np.clip(a + rng.randint(-2, 3, 300), 0, 11)
+        labels = list(range(12))
+        self.assertAlmostEqual(qwk_scores(a, p), cohen_kappa_score(a, p, weights="quadratic", labels=labels), places=10)
+        self.assertAlmostEqual(lwk_scores(a, p), cohen_kappa_score(a, p, weights="linear", labels=labels), places=10)
+        self.assertAlmostEqual(qwk_scores(a, a), 1.0)
+        self.assertTrue(np.isnan(qwk_scores([3, 3, 3], [3, 3, 3])))       # 全員同じカテゴリなら定義できない
+        self.assertLess(qwk_scores(a, a[::-1]), qwk_scores(a, p))          # でたらめ寄りほど低い
+
+    def test_single_row_group_is_nan(self):
+        self.assertTrue(np.isnan(qwk_scores([3], [5])))
+        self.assertTrue(np.isnan(lwk_scores([3], [5])))
+
+    def test_unweighted_kappa(self):
+        self.assertAlmostEqual(kappa_unweighted(["a", "b", "a", "b"], ["a", "b", "a", "b"]), 1.0)
+        self.assertAlmostEqual(kappa_unweighted(["a", "a", "b", "b"], ["a", "b", "a", "b"]), 0.0)
+
+    def test_slot_keys_distinguish_side_and_haridashi(self):
+        slots = pd.DataFrame({"class_idx": [0, 0, 0, 4, 4], "rank_number": [1, 1, 2, 3, 3],
+                              "side": ["East", "West", "East", "East", "West"]})
+        k = slot_keys(slots)
+        self.assertEqual(k.cat_level.tolist(), [0, 1, 2, 3, 4])   # 横綱1東 / 横綱1西 / 横綱2東(張出) / 前頭3東 / 前頭3西 は別の位置
+        self.assertTrue(k.key.is_monotonic_increasing)
+
+    def test_movement_direction_with_side(self):
+        res = pd.DataFrame({"division": ["Makuuchi"] * 3, "n_division": ["Makuuchi", "Juryo", "Makuuchi"],
+                            "pred_division": ["Makuuchi"] * 3,
+                            "t_key": [4 * 10000 + 3 * 2, 4 * 10000 + 3 * 2, 4 * 10000 + 3 * 2 + 1],
+                            "act_key": [4 * 10000 + 3 * 2 + 1, 5 * 10000 + 2, 4 * 10000 + 3 * 2 + 1],
+                            "pred_key": [4 * 10000 + 3 * 2, 4 * 10000 + 3 * 2 + 1, 4 * 10000 + 2 * 2],
+                            "n_rank_name": ["Maegashira", "Juryo", "Maegashira"], "pred_rank_name": ["Maegashira"] * 3})
+        m = movement_categories(res)
+        self.assertEqual(m.dir_act.tolist(), ["down", "down", "same"])     # M3東 -> M3西 は「下」、同じ枚数・東西は「同じ」
+        self.assertEqual(m.dir_pred.tolist(), ["same", "down", "up"])
+        self.assertEqual(m.div_act.tolist(), ["same", "demoted", "same"])
+        self.assertEqual(m.st_act.tolist(), ["M", "J", "M"])
 
 
 if __name__ == "__main__":

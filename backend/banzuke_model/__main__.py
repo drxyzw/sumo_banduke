@@ -4,6 +4,7 @@
     python -m banzuke_model hypothesis              # 横綱・大関の序列仮説の検定
     python -m banzuke_model status                  # 昇進・陥落ルールと分類器の評価
     python -m banzuke_model evaluate --scale c --window 0 --models stay,net_half,net_fit,linear,lgbm,rf --tag main
+    python -m banzuke_model kappa --scale b --models all --status none,rules --tag main   # 保存済みの予測から QWK・κ を計算 (status は none/rules のみ。clf は未対応)
     python -m banzuke_model eras                    # 時代ごとの係数・特徴量重要度
     python -m banzuke_model report                  # 結果を data/model/results.json にまとめる
 """
@@ -31,10 +32,10 @@ def _dump(obj, name):
 
 def main():
     p = argparse.ArgumentParser(prog="banzuke_model")
-    p.add_argument("cmd", choices=["dataset", "hypothesis", "status", "evaluate", "eras", "report"])
+    p.add_argument("cmd", choices=["dataset", "hypothesis", "status", "evaluate", "kappa", "eras", "report"])
     p.add_argument("--scale", default="c", choices=["a", "b", "c"], help="予測する尺度 (a=モデル区分内, b=番付全体, c=固定ラベル)")
     p.add_argument("--window", type=int, default=0, help="学習に使う直近年数 (0=拡張窓=全過去)")
-    p.add_argument("--models", default="stay,net_half,net_fit,linear,lgbm,rf")
+    p.add_argument("--models", default="stay,net_half,net_fit,region_slope,linear,lgbm,rf")
     p.add_argument("--status", default="none,rules,clf", help="地位ルールの使い方 (none/rules/clf をカンマ区切り)")
     p.add_argument("--start", default="196501")
     p.add_argument("--tag", default="main")
@@ -67,6 +68,10 @@ def main():
         names = a.models.split(",")
         preds = run_predictions(tr, a.scale, names, a.start, a.window or None)
         tr2, probs = promo_predictions(tr, a.start)
+        import numpy as np
+        # κ などを再学習なしで計算するために予測 d を保存。行の対応を確かめられるようにキー (rikishi_id, 対象場所) と行数も入れる
+        np.savez_compressed(OUT / f"preds_{a.tag}.npz", **preds, _rikishi_id=tr["rikishi_id"].to_numpy(),
+                            _n_basho_id=tr["n_basho_id"].to_numpy().astype(str), _n_rows=np.array(len(tr)))
         res = []
         for mode in a.status.split(","):
             res.append(assess(tr2, st, preds, a.scale, mode, probs, a.start))
@@ -89,6 +94,34 @@ def main():
         spearman_by(res, ["model", "status", "division"]).to_csv(OUT / f"spearman_{a.tag}_division.csv", index=False)
         spearman_by(res, ["model", "status", "decade", "division"]).to_csv(OUT / f"spearman_{a.tag}_decade_division.csv", index=False)
         print(summarize(res, ["model", "status"]).round(3).to_string())
+    elif a.cmd == "kappa":
+        import numpy as np
+        from .evaluate import assess
+        from .metrics import movement_kappa_tables, weighted_kappa_tables
+        if "clf" in a.status.split(","):
+            raise SystemExit("kappa: --status clf は未対応です (none と rules のみ)。分類器の確率を保存していないため。")
+        z = np.load(OUT / f"preds_{a.tag}.npz")
+        preds = {k: z[k] for k in z.files if not k.startswith("_")}
+        if "_rikishi_id" in z.files:       # 行の位置で対応づけるので、保存時のキーが現在の遷移データと一致することを確かめる
+            assert int(z["_n_rows"]) == len(tr), "preds の行数が transitions.pkl と違う"
+            assert (z["_rikishi_id"] == tr["rikishi_id"].to_numpy()).all() and (z["_n_basho_id"] == tr["n_basho_id"].to_numpy().astype(str)).all(), \
+                "preds の rikishi_id / 対象場所が transitions.pkl と一致しない (データセットを作り直した後は evaluate をやり直す)"
+        else:
+            import warnings
+            warnings.warn("preds にキーが無い古い形式。行数だけ確認して、現在の transitions.pkl と対応していると仮定します")
+            assert all(len(v) == len(tr) for v in preds.values()), "preds の行数が transitions.pkl と違う"
+        names = [m for m in a.models.split(",") if m in preds] if a.models != "all" else list(preds)
+        wk, mk = {}, {}
+        for mode in [m for m in a.status.split(",") if m in ("none", "rules")]:
+            res = assess(tr, st, {m: preds[m] for m in names}, a.scale, mode, None, a.start)
+            for k, v in weighted_kappa_tables(res).items():
+                wk.setdefault(k, []).append(v)
+            for k, v in movement_kappa_tables(res).items():
+                mk.setdefault(k, []).append(v)
+            del res
+        for k, v in {**wk, **mk}.items():
+            pd.concat(v, ignore_index=True).to_csv(OUT / f"kappa_{a.tag}_{k}.csv", index=False)
+        print("saved kappa_%s_*.csv" % a.tag)
     elif a.cmd == "eras":
         from .eras import importance_table, slope_table
         _dump(slope_table(tr), "era_slopes.json")
@@ -96,6 +129,12 @@ def main():
         print("saved era_slopes.json, era_importance.json")
     elif a.cmd == "report":
         res = {"files": sorted(f.name for f in OUT.glob("*") if f.suffix in (".json", ".csv"))}
+        # 指標の表 (評価の要約・κ) をまとめて入れる: キー = ファイル名 (拡張子なし)、値 = 行のリスト
+        tabs = {}
+        for f in sorted(OUT.glob("*.csv")):
+            if f.name.startswith(("summary_", "spearman_", "kappa_")):
+                tabs[f.stem] = pd.read_csv(f).round(5).to_dict("records")
+        res["tables"] = tabs
         for f in ("dataset_counts", "order_hypothesis", "status_eval", "ozeki_ordered_logit", "era_slopes", "era_importance"):
             pth = OUT / f"{f}.json"
             if pth.exists():
