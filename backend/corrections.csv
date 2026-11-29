@@ -1,0 +1,12 @@
+basho_id,rikishi_id,field,api_value,corrected_value,source,note
+199301,6147,bout.day6.result,win,loss,sumo-api torikumi/Jonokuchi/6 + API 集計,6日目の不戦: torikumi は勝者なし (winnerId=0)、record は 6147 の不戦勝、API 集計は 6147 0-3-4 (負に数える) と 6080 2-4-1 (負に数える) → 双方不戦敗 [double-loss]。bout を集計に合わせる
+199411,5964,bout.day3.result,loss,win,API 集計と次場所の番付位置,3日目 6022 への不戦: record/torikumi は5964の不戦敗だが API 集計は 4-3 (次場所 Jd87E: 4-3 の同位置群 J81-93 に整合、3-4 なら J125-135 に下がる)。集計が正しいので bout を不戦勝に直す
+199411,6022,bout.day3.result,win,loss,API 集計と次場所の番付位置,同上の相手側 (6022 の API 集計 0-2-5 は3日目を負に数える)
+199503,5667,wins,0,1,sumo-api torikumi/Jonokuchi/1-15 + 相手(5949)の record,2日目 5949 に不戦勝 (5949 はその後全休)。API 集計 0-3-4 は不戦勝を負に数えている
+199503,5667,losses,3,2,sumo-api torikumi/Jonokuchi/1-15 + 相手(5949)の record,同上
+199511,3651,bout.day7.result,loss,win,API 集計と次場所の番付位置,7日目 5366 戦: record/torikumi は5366の勝ちだが API 集計は 3651 の勝ち (3651 4-3: 次場所 Jd10E→Sd90E で 4-3 の J5-10 群 Sd85-90 に整合)。物言い等による結果変更の可能性
+199511,5366,bout.day7.result,win,loss,API 集計と次場所の番付位置,同上の相手側 (5366 の API 集計 4-3)
+202207,242,bout.day12.result,win,loss,API 集計と次場所の番付位置、相手 213 の集計 3-3-1,12日目 213 戦: 不戦勝ではなく双方負け [double-loss]。両者とも 12 日目で休場 (浅香山・佐渡ヶ嶽部屋の休場。検証者の指摘で未独立確認)。242 の集計 3-3-1 は次場所 Sd19W 据え置きと整合。集計の休1 は record に対応スロット無し(未解決)
+202207,254,bout.day12.result,win,loss,API 集計と次場所の番付位置、相手 293 の集計 1-5-1,12日目 293 戦: 双方負け [double-loss]。254 の集計 1-5-1 は次場所 Ms54W→Sd12W と整合。集計の休1 は record に対応スロット無し(未解決)
+202507,16,wins,7,8,sumo-hositori.com R0/R7-7.html,十両 錦木(Nishikigi): 星取表は8勝7敗。bout の記録も 8-7 で API 集計 7-7 が誤り
+202507,82,losses,5,6,sumo-hositori.com R0/R7-7.html,十両 藤青雲(Fujiseiun): 星取表は9勝6敗(15日目に錦木に敗れる)。API 集計 9-5 が誤り

@@ -7,6 +7,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+from .enrich import (DRAW_KIMARITE, SCHEMA_EXTRA, add_heya, apply_corrections, fix_sekitori_absences,
+                     load_corrections)
 from .fetch import DIVISIONS, read_json, _parse_date
 
 SCHEMA = """
@@ -34,13 +36,17 @@ CREATE TABLE banzuke (
     side TEXT,                     -- 'East'/'West'
     banzuke_order INTEGER,         -- 場所内の通し順 (rank_value, 東が先, API の並び順)
     shikona_en_at_basho TEXT,
-    wins INTEGER, losses INTEGER, absences INTEGER,
+    wins INTEGER, losses INTEGER, absences INTEGER,   -- corrections.csv 等の補正後 (absences は関取のみ再計算)
+    wins_api INTEGER, losses_api INTEGER, absences_api INTEGER,   -- API の値そのまま
+    draws INTEGER NOT NULL DEFAULT 0,  -- 引分・痛み分けの数 (bout.result='draw', 優勝決定戦除く)。wins/losses/absences には含まれない
+    retired_in_basho INTEGER NOT NULL DEFAULT 0,  -- 1: 関取でこの場所が最後の登場、かつ引退日が場所終了以前、かつ日数が足りない
+    retired_days INTEGER,          -- 上のとき 15 - 勝 - 負 - 引分 - 休(API) (休場ではなく引退による欠場日数)
     PRIMARY KEY (basho_id, rikishi_id)
 );
 CREATE TABLE bout (
     basho_id TEXT NOT NULL, day INTEGER NOT NULL, rikishi_id INTEGER NOT NULL,
     opponent_id INTEGER,           -- 休場(absent)は NULL
-    result TEXT NOT NULL,          -- win/loss/absent (API の 'fusen win'/'fusen loss' は win/loss + fusen=1 に正規化)
+    result TEXT NOT NULL,          -- win/loss/draw/absent (draw: kimarite が itamiwake/hikiwake。勝敗に数えない。API の 'fusen win'/'fusen loss' は win/loss + fusen=1 に正規化)
     is_playoff INTEGER NOT NULL,   -- 1: day>15 (優勝決定戦など。W-L 集計には含めない)
     fusen INTEGER NOT NULL,        -- 1: 不戦勝/不戦敗 (kimarite は 'fusen')
     kimarite TEXT,
@@ -88,12 +94,14 @@ def _num(x):
     return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
 
-def build(raw: Path, db_path: Path, log=print) -> None:
+def build(raw: Path, db_path: Path, log=print, corrections_path: Path | None = None) -> None:
+    corrections_path = corrections_path or Path(__file__).resolve().parent.parent / "corrections.csv"
     tmp = db_path.with_suffix(".db.tmp")
     tmp.unlink(missing_ok=True)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(tmp)
     con.executescript(SCHEMA)
+    con.executescript(SCHEMA_EXTRA)
 
     # --- rikishi master
     master_path = raw / "rikishis" / "rikishis.json.gz"
@@ -214,7 +222,9 @@ def build(raw: Path, db_path: Path, log=print) -> None:
             if rid not in known:
                 extra.setdefault(rid, e.get("shikonaEn"))
             con.execute(
-                "INSERT OR REPLACE INTO banzuke VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO banzuke (basho_id, rikishi_id, division, rank_raw, rank_value, rank_name,"
+                " rank_number, tsukedashi, side, banzuke_order, shikona_en_at_basho, wins, losses, absences)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (bid, rid, div, e.get("rank"), e.get("rankValue"), name, num, int(td), side, order,
                  e.get("shikonaEn"), e.get("wins"), e.get("losses"), e.get("absences")))
             for day, slot in enumerate(e.get("record") or [], 1):
@@ -231,6 +241,8 @@ def build(raw: Path, db_path: Path, log=print) -> None:
                     if opp:
                         opp = fixed[(rid, day)]
                     kim = slot.get("kimarite") or None
+                    if kim in DRAW_KIMARITE and res in ("win", "loss"):
+                        res = "draw"  # 痛み分け等。API の集計 (勝敗) にも含まれていない
                 con.execute("INSERT OR REPLACE INTO bout VALUES (?,?,?,?,?,?,?,?,?)",
                             (bid, day, rid, opp, res, int(day > 15), fusen, kim, div))
                 if opp and opp not in known:
@@ -240,6 +252,10 @@ def build(raw: Path, db_path: Path, log=print) -> None:
     for rid, name in extra.items():
         con.execute("INSERT OR IGNORE INTO rikishi (rikishi_id, shikona_en, in_master) VALUES (?,?,0)",
                     (rid, name))
+    con.execute("UPDATE banzuke SET wins_api=wins, losses_api=losses, absences_api=absences")
+    apply_corrections(con, load_corrections(corrections_path), log)
+    fix_sekitori_absences(con, log)
+    add_heya(con, raw, log)
     con.commit()
     con.close()
     tmp.replace(db_path)

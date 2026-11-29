@@ -8,6 +8,7 @@
 python -m sumo_data [--data-dir DIR] fetch [--first YYYYMM] [--last YYYYMM] [--workers 4] [--force]
 python -m sumo_data [--data-dir DIR] build
 python -m sumo_data [--data-dir DIR] update        # fetch + build
+python -m sumo_data [--data-dir DIR] fetch-hositori [--interval 3]   # 部屋情報の元データ (星取表) をキャッシュ
 python -m unittest discover -s tests -t .
 ```
 
@@ -69,7 +70,7 @@ gzip を要求すると約18KBになり数秒で返る。それでもサーバ�
   202603 day6 (529 vs 8913) の双方不戦敗 2 件 (両方 loss)。202503 は 0 件。
 - **優勝決定戦 (`is_playoff`)**: day>15 の record は優勝決定戦 (1990年前の下位階級にのみ入っていて欠落が多い)。
   `bout.is_playoff=1` とし、勝敗集計 (W-L) には含めないこと。現代の決定戦は番付の record に入っていない
-  (torikumi は取得していない) ので、決定戦のカバレッジは部分的。day=16 の行は鏡行の突き合わせも不揃い。
+  (torikumi は決定戦のためには取得していない。補正の証拠集めの限られた場所/日だけ `data/raw/torikumi/` に取得) ので、決定戦のカバレッジは部分的。day=16 の行は鏡行の突き合わせも不揃い。
 - **banzuke の W-L と bout の W-L**: 1990年前は record が欠ける・疎 (約8.5万 banzuke 行は bout 行なし、
   それ以外にも欠落あり)。1990年以降は、bout (playoff除く) から数えた勝敗が banzuke.wins/losses と一致しないのは
   16行だけで、API 側の集計誤りと見られる (例: 202507 十両 錦木 id16 の集計 7-7 に対し実際は 8-7)。
@@ -85,3 +86,62 @@ gzip を要求すると約18KBになり数秒で返る。それでもサーバ�
   `has_data=0` になるが、中止ではなく未公開 (確定扱いにならず毎回再取得される)。
 - `build` は、開催日付があるのに6階級の番付がすべて空の場所があれば例外で止まる。
 - 部屋 (heya) は現在値。引退力士も最終所属ではなく API が返す値。
+
+## 補正・休場日数・部屋 (API 以外のデータ)
+
+### 補正 `corrections.csv`
+- `backend/corrections.csv` (basho_id, rikishi_id, field, api_value, corrected_value, source, note) を build が API 値の上に適用する
+  (raw は変更しない)。`api_value` が現在の API 値と違えば build は例外で止まる。
+- 適用結果は `corrections` テーブルに記録。`banzuke.wins_api / losses_api / absences_api` は常に API の元の値。
+  `field` は `wins|losses|absences` (banzuke) と `bout.day<N>.result` (bout)。
+- 現在 11 行 (各行の note に証拠を書いている):
+  - 202507 十両 2 行 (wins/losses): 星取表で確認。
+  - 199503 の 5667 (wins/losses 2 行): 不戦勝を API 集計が負に数えている。torikumi と相手 (5949) の record が一致。
+  - 199301 の 6147 (bout 1 行, 6日目の不戦): record は 6147 の不戦勝だが、torikumi は勝者なし (winnerId=0)、
+    API 集計は 6147 (0-3-4)・相手 6080 (2-4-1) とも負に数える → 双方不戦敗 (`[double-loss]`)。bout を集計に合わせた。
+  - 199411 の 5964/6022 (3日目)、199511 の 3651/5366 (7日目)、202207 の 242/254 (12日目) は bout 側を直した。
+    当初は API 集計の誤りと見たが、**次場所の番付位置** (同じ成績の力士群との整合) で API 集計の方が正しいと
+    分かったため (例: 5964 は 4-3 の群 J81-93 に整合、3-4 なら J125-135)、record/torikumi と食い違う bout を集計に合わせた。
+    202207 の 12 日目は双方負け (`[double-loss]`)。242/254 の集計の「休1」に対応する record スロットは無く未解決
+    (213/293 側は 13〜15 日目の absent スロットで説明がつく)。
+- **bout 補正の検査**: build は、bout 補正のたびに相手の同日の結果が反対 (win/loss) であること
+  (双方 loss は note に `[double-loss]` が必要)、本人と相手の `banzuke.wins/losses` が bout の勝敗数と一致する
+  ことを確かめ、矛盾すれば例外で止まる。
+- 当初「W-L の API 集計が間違い」と見えた 16 行のうち **6 行は引き分け** (kimarite `itamiwake`) で、
+  API 集計が正しく bout 側の扱いが誤りだった。`itamiwake`/`hikiwake` の取組は `bout.result='draw'` にしている
+  (26 行 = 13 取組、`banzuke.draws` に力士ごとの数)。引き分けは勝敗・休場に数えない。
+- sumo.or.jp の力士大系は汎用 UA ではリダイレクトで弾かれ取得できなかった (回避はしていない)。
+- 補正後、1990年以降の bout 勝敗 (引分・決定戦除く) と banzuke 勝敗の不一致は 0 行 (最終ビルドで確認)。1990年前の関取の不一致 204 行は、
+  record に取組の無い日がある場所 (196503 の 7日目、196505 の 6日目、197811 の 5日目。幕内の全員がその日だけ欠落)
+  に集中しており、API の record のデータ欠落。
+
+### 関取の休場日数
+- 幕内・十両は全期間 15 日制 (全 411 場所が15日間、関取の非決定戦の取組は day<=15 のみ)。
+- `banzuke.absences` は幕内・十両について 15 - 勝 - 負 - 引分 に再計算 (API 値は `absences_api`)。
+  ただし **引退した場所は API 値のまま**: その力士の最後の番付登場で、かつマスタの引退日が場所終了日以前 (**マスタの intai は月精度 `YYYY-MM-01` で、`retired_in_basho` は「その月かそれ以前に引退」の意味。日付での前後は判定できない**)、
+  かつ 勝+負+引分+休 < 15 の行は `retired_in_basho=1`、足りない日数は `retired_days` (休場には含めない)。
+  例: 201105 の 15 行 (八百長問題で引退) は 0-0-0 で retired_days=15。
+- 結果: 幕内・十両 27,908 行のうち retired_in_basho=1 は 125 行、absences を変えた行は 27 行
+  (1950年代 1, 60年代 15, 70年代 4, 80年代 7。すべて 0勝0敗0休 の行で、全休と判断)。
+  勝+負+引分 > 15 の行はない。
+- 202409 Takakeisho (id 1): API 0-3-10 だが bout には 12 日の absent スロット (4〜15日目)。
+  マスタの引退日が 2024-09-01 で、かつこの場所が最後の登場のため `retired_in_basho=1, retired_days=2`
+  (absences は API の 10 のまま)。マスタの引退日が実際と食い違う可能性があり、休場扱いなら 12 日。
+- 下位階級の `absences` は API 値のまま (absent スロットは取組予定のない日も含み、信頼できない)。
+
+### 部屋の履歴 (sumo-hositori.com)
+- 出典: sumo-hositori.com (大相撲星取表、個人サイト)。汎用 UA、1ページずつ 3 秒間隔で取得し、
+  `data/raw/hositori/` に gzip で保存 (再取得しない)。robots.txt に制限はない。計 411 場所分 + 索引 7。
+- 部屋の列があるのは**幕内だけ**。十両・幕下上位の表には部屋がない (シコ名・星取のみ)。
+- `rikishi_basho_heya(basho_id, rikishi_id, heya_jp, heya_norm, shikona_jp, age, source)`:
+  幕内力士の場所ごとの部屋。星取表は漢字シコ名なので、東西別に (階級名, 枚数) で番付と対応づけ、
+  星取の勝敗が API 集計 (補正後) か bout と一致した行だけ採用する。`heya_jp` は略称の原文、`heya_norm` は
+  確実な略称のみ正式表記に直したもの (二所関→二所ノ関、伊勢濱→伊勢ヶ濱、伊勢海→伊勢ノ海、佐渡嶽→佐渡ヶ嶽、千賀浦→千賀ノ浦、三保関→三保ヶ関、田子浦→田子ノ浦、高嶋→高島、錦嶋→錦島)。
+  74 種の原文に対し正規化後も 74 種で、表記ゆれの統合 (別表記が同じ部屋にまとまる) は起きていない。他の略称が残っている可能性はある。
+- `heya_change(rikishi_id, from_basho, to_basho, from_heya, to_heya)`: 幕内での連続する登場間で `heya_norm` が
+  変わった箇所 (57 件・54 人)。部屋の改称・名跡変更 (例 千賀ノ浦→常盤山) や、幕内にいない間の移籍の時期のずれを含む。
+  例: 宮城野→伊勢ヶ濱 (Hakunofuji, 202309→202501)。
+- **増分取得**: `fetch-hositori` は現在の元号の索引 (`era/R0.html`) を毎回取り直して新しい場所を見つけ、
+  既定の最終場所は `state.json` で確定済みの最新の場所。開催中・未確定の場所の星取表は取得もキャッシュもしない
+  (後で更新されるため)。確定済みの場所のページは一度取得したら再取得しない。
+

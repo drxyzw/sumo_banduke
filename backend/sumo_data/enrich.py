@@ -1,0 +1,264 @@
+"""build.py から呼ばれる後処理: 補正(corrections.csv)・関取の休場日数・部屋(星取表)。"""
+
+from __future__ import annotations
+
+import csv
+import re
+import sqlite3
+from collections import Counter, defaultdict
+from pathlib import Path
+
+DRAW_KIMARITE = {"itamiwake", "hikiwake"}  # 痛み分け・引き分け: result='draw' (勝敗に数えない)
+SEKITORI = ("Makuuchi", "Juryo")
+SCHEDULED_DAYS = 15
+
+SCHEMA_EXTRA = """
+CREATE TABLE corrections (
+    basho_id TEXT NOT NULL, rikishi_id INTEGER NOT NULL, field TEXT NOT NULL,
+    api_value TEXT, corrected_value TEXT, source TEXT, note TEXT
+);
+CREATE TABLE rikishi_basho_heya (
+    basho_id TEXT NOT NULL, rikishi_id INTEGER NOT NULL,
+    heya_jp TEXT NOT NULL,         -- 星取表の表記そのまま (略称。例: 二所関)
+    heya_norm TEXT NOT NULL,       -- 表記ゆれを寄せた形 (例: 二所ノ関)
+    shikona_jp TEXT,               -- 星取表上のその場所のシコ名 (漢字)
+    age INTEGER,
+    source TEXT NOT NULL,
+    PRIMARY KEY (basho_id, rikishi_id)
+);
+CREATE TABLE heya_change (
+    rikishi_id INTEGER NOT NULL, from_basho TEXT NOT NULL, to_basho TEXT NOT NULL,
+    from_heya TEXT NOT NULL, to_heya TEXT NOT NULL
+);
+"""
+
+
+def load_corrections(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8", newline="") as f:
+        return [r for r in csv.DictReader(f) if r["basho_id"] and not r["basho_id"].startswith("#")]
+
+
+def apply_corrections(con: sqlite3.Connection, rows: list[dict], log=print) -> int:
+    """API 値に補正を重ねる。API 値 (api_value) が現在値と違えば例外 (CSV が古い/誤り)。"""
+    n = 0
+    bout_fixes = []  # (basho, day, rikishi, note): 適用後に整合性を検査する
+    for r in rows:
+        b, rid, field = r["basho_id"], int(r["rikishi_id"]), r["field"]
+        if field in ("wins", "losses", "absences"):
+            cur = con.execute(f"SELECT {field}_api FROM banzuke WHERE basho_id=? AND rikishi_id=?", (b, rid)).fetchone()
+            if cur is None or str(cur[0]) != r["api_value"]:
+                raise RuntimeError(f"corrections.csv: {b}/{rid}/{field}: API値 {cur} が api_value={r['api_value']} と不一致")
+            con.execute(f"UPDATE banzuke SET {field}=? WHERE basho_id=? AND rikishi_id=?",
+                        (int(r["corrected_value"]), b, rid))
+        else:
+            m = re.fullmatch(r"bout\.day(\d+)\.result", field)
+            if not m:
+                raise RuntimeError(f"corrections.csv: 未対応の field {field}")
+            day = int(m.group(1))
+            cur = con.execute("SELECT result FROM bout WHERE basho_id=? AND day=? AND rikishi_id=?", (b, day, rid)).fetchone()
+            if cur is None or cur[0] != r["api_value"]:
+                raise RuntimeError(f"corrections.csv: {b}/{rid}/{field}: 現在値 {cur} が api_value={r['api_value']} と不一致")
+            con.execute("UPDATE bout SET result=? WHERE basho_id=? AND day=? AND rikishi_id=?",
+                        (r["corrected_value"], b, day, rid))
+            bout_fixes.append((b, day, rid, r["note"]))
+        con.execute("INSERT INTO corrections VALUES (?,?,?,?,?,?,?)",
+                    (b, rid, field, r["api_value"], r["corrected_value"], r["source"], r["note"]))
+        n += 1
+    for b, day, rid, note in bout_fixes:
+        check_bout_correction(con, b, day, rid, note)
+    log(f"corrections applied: {n}")
+    return n
+
+
+def check_bout_correction(con: sqlite3.Connection, b: str, day: int, rid: int, note: str) -> None:
+    """bout の補正が、対戦相手の行と両者の集計 (banzuke の勝敗) と矛盾していないことを確かめる。
+
+    - 相手の同日の結果は反対 (win/loss) であること。双方 loss の場合は note に '[double-loss]' が必要。
+    - 本人と相手の banzuke.wins/losses が bout の勝敗数 (引分・優勝決定戦を除く) と一致すること。
+    """
+    me = con.execute("SELECT opponent_id, result FROM bout WHERE basho_id=? AND day=? AND rikishi_id=?",
+                     (b, day, rid)).fetchone()
+    opp = me[0]
+    other = con.execute("SELECT result FROM bout WHERE basho_id=? AND day=? AND rikishi_id=?", (b, day, opp)).fetchone()
+    pair = {me[1], other[0] if other else None}
+    if pair != {"win", "loss"}:
+        if not (pair == {"loss"} and "[double-loss]" in note):
+            raise RuntimeError(f"bout補正 {b} day{day} {rid} vs {opp}: 結果の組 {me[1]}/{other} が不整合 "
+                               "(双方負けなら note に [double-loss] が必要)")
+    for who in (rid, opp):
+        got = con.execute("SELECT SUM(result='win'), SUM(result='loss') FROM bout WHERE basho_id=? AND rikishi_id=? "
+                          "AND is_playoff=0", (b, who)).fetchone()
+        agg = con.execute("SELECT wins, losses FROM banzuke WHERE basho_id=? AND rikishi_id=?", (b, who)).fetchone()
+        if agg is None or (got[0] or 0, got[1] or 0) != tuple(agg):
+            raise RuntimeError(f"bout補正 {b} day{day}: {who} の bout 勝敗 {got} が集計 {agg} と不一致")
+
+
+def fix_sekitori_absences(con: sqlite3.Connection, log=print) -> dict:
+    """幕内・十両の休場日数を 15 - 勝 - 負 - 引分 で求め直す。ただし引退した場所は API 値を保つ。
+
+    - 取組予定は15日 (全期間、例外は集計して報告)。
+    - 'その力士の最後の番付登場' かつ マスタの引退日が場所終了日以前 かつ 勝+負+引分+休 < 15
+      なら引退(retired_in_basho=1)。足りない日数は retired_days に入れ、absences は API 値のまま。
+    - それ以外で勝+負+引分+休 != 15 なら absences = 15 - 勝 - 負 - 引分。
+    """
+    last = dict(con.execute("SELECT rikishi_id, MAX(basho_id) FROM banzuke GROUP BY rikishi_id"))
+    intai = dict(con.execute("SELECT rikishi_id, intai FROM rikishi WHERE intai IS NOT NULL"))
+    end = dict(con.execute("SELECT basho_id, end_date FROM basho"))
+    draws = {(b, r): n for b, r, n in con.execute(
+        "SELECT basho_id, rikishi_id, COUNT(*) FROM bout WHERE result='draw' AND is_playoff=0 GROUP BY 1,2")}
+    con.execute("UPDATE banzuke SET draws=(SELECT COUNT(*) FROM bout b WHERE b.basho_id=banzuke.basho_id AND "
+                "b.rikishi_id=banzuke.rikishi_id AND b.result='draw' AND b.is_playoff=0)")
+    rows = con.execute(
+        "SELECT basho_id, rikishi_id, division, wins, losses, absences_api FROM banzuke WHERE division IN (?,?)",
+        SEKITORI).fetchall()
+    stats = Counter()
+    changed_by_era = Counter()
+    unexplained = []
+    for b, rid, div, w, l, a_api in rows:
+        d = draws.get((b, rid), 0)
+        deficit = SCHEDULED_DAYS - w - l - d - (a_api or 0)
+        retired = 0
+        new_abs = a_api
+        if deficit != 0:
+            is_last = last[rid] == b
+            ok_intai = rid in intai and intai[rid] <= end[b]
+            if deficit > 0 and is_last and ok_intai:
+                retired = 1
+                stats["retired_in_basho"] += 1
+            else:
+                new_abs = SCHEDULED_DAYS - w - l - d
+                if new_abs < 0:
+                    stats["negative_kept_api"] += 1
+                    unexplained.append((b, rid, div, w, l, a_api, d, "W+L+draws>15"))
+                    new_abs = a_api
+                else:
+                    stats["absences_changed"] += 1
+                    changed_by_era[b[:3]] += 1
+                    if deficit > 0 and is_last:
+                        stats["last_appearance_but_intai_missing_or_later"] += 1
+                        unexplained.append((b, rid, div, w, l, a_api, d, "last appearance; intai=%s end=%s" % (intai.get(rid), end[b])))
+        con.execute("UPDATE banzuke SET absences=?, retired_in_basho=?, retired_days=? WHERE basho_id=? AND rikishi_id=?",
+                    (new_abs, retired, deficit if retired else None, b, rid))
+    stats["sekitori_rows"] = len(rows)
+    log(f"sekitori absences: {dict(stats)}; changed by decade: {dict(sorted(changed_by_era.items()))}")
+    return {"stats": stats, "changed_by_era": changed_by_era, "unexplained": unexplained}
+
+
+# 星取表は字数を詰めた略称で書かれている。確実なものだけ正式表記に直す (残りは表記そのまま)。
+KNOWN_HEYA_ALIASES = {
+    "二所関": "二所ノ関", "伊勢濱": "伊勢ヶ濱", "伊勢海": "伊勢ノ海", "佐渡嶽": "佐渡ヶ嶽", "千賀浦": "千賀ノ浦",
+    "三保関": "三保ヶ関", "田子浦": "田子ノ浦", "高嶋": "高島", "錦嶋": "錦島",
+}
+
+
+def normalize_heya_names(counts: Counter) -> dict[str, str]:
+    """略称・表記ゆれ (二所関/二所ノ関 など 'ノ'/'ヶ' の有無) を寄せる。
+
+    'ノ' 'ヶ' を除いたキーが同じ名前をひとまとめにし、'ノ' を含む表記があればそれ、無ければ最頻の表記を採る。
+    """
+    groups: dict[str, list[str]] = defaultdict(list)
+    for name in counts:
+        groups[re.sub("[ノヶ]", "", KNOWN_HEYA_ALIASES.get(name, name))].append(name)
+    out = {}
+    for names in groups.values():
+        cands = [KNOWN_HEYA_ALIASES.get(n, n) for n in names]
+        with_no = [n for n in cands if "ノ" in n]
+        canon = max(with_no or cands, key=lambda n: counts.get(n, 0) + sum(counts[m] for m in names if KNOWN_HEYA_ALIASES.get(m, m) == n))
+        for n in names:
+            out[n] = canon
+    return out
+
+
+MARK_WIN, MARK_LOSS = "○□", "●■"
+
+
+def add_heya(con: sqlite3.Connection, raw: Path, log=print) -> None:
+    """sumo-hositori.com の星取表 (data/raw/hositori にキャッシュ済み) から幕内力士の部屋を取り込む。
+
+    星取表は漢字シコ名なので名前では突き合わせず、東西別の並び順 (番付順) で対応づけ、
+    星取 (○●) が bout の勝敗と一致する行だけを採用する。十両・幕下上位の表には部屋の列が無い。
+    """
+    import gzip
+
+    from .hositori import INDEXES, parse_basho, parse_index
+    d = raw / "hositori"
+    if not d.exists():
+        log("hositori cache not found: rikishi_basho_heya is empty")
+        return
+    idx: dict[str, str] = {}
+    for rel in INDEXES:
+        p = d / (rel.replace("/", "__") + ".gz")
+        if p.exists():
+            idx.update(parse_index(gzip.decompress(p.read_bytes()).decode("cp932", "replace")))
+    stats = Counter()
+    fail_reasons = Counter()
+    found = []  # (basho, rikishi_id, heya, shikona_jp, age)
+    bashos = [b for (b,) in con.execute("SELECT basho_id FROM basho WHERE has_data=1 ORDER BY 1")]
+    for b in bashos:
+        rel = idx.get(b)
+        p = d / (rel.replace("/", "__") + ".gz") if rel else None
+        if p is None or not p.exists():
+            stats["basho_page_missing"] += 1
+            continue
+        rows = [r for r in parse_basho(gzip.decompress(p.read_bytes()).decode("cp932", "replace"))
+                if r.division == "Makuuchi"]
+        stats["basho_pages"] += 1
+        for side in ("East", "West"):
+            hr = [r for r in rows if r.side == side]
+            br = con.execute("SELECT rikishi_id, rank_name, rank_number, wins, losses FROM banzuke WHERE basho_id=? AND "
+                             "division='Makuuchi' AND side=? ORDER BY banzuke_order", (b, side)).fetchall()
+            # 位置キー (階級名, 枚数) で対応づける。横綱・大関などは枚数が無いので同階級内の出現順
+            ours: dict[tuple, list] = defaultdict(list)
+            seen: Counter = Counter()
+            for rid, rn, num, w, l in br:
+                seen[rn] += 1
+                ours[(rn, num if num is not None else seen[rn])].append((rid, w, l))
+            side_ok, side_n = [], 0
+            hkeys = Counter((r.rank_name, r.rank_number if r.rank_number is not None else r.ordinal) for r in hr)
+            for r in hr:
+                key = (r.rank_name, r.rank_number if r.rank_number is not None else r.ordinal)
+                cands = ours.get(key, []) if hkeys[key] == 1 else []
+                side_n += 1
+                stats["makuuchi_rows"] += 1
+                if len(cands) != 1:
+                    fail_reasons["position_not_unique_or_missing"] += 1
+                    continue
+                rid, w, l = cands[0]
+                bo = con.execute("SELECT SUM(result='win'), SUM(result='loss'), COUNT(*) FROM bout WHERE basho_id=? AND "
+                                 "rikishi_id=? AND is_playoff=0 AND result IN ('win','loss')", (b, rid)).fetchone()
+                hw = sum(r.marks.count(c) for c in MARK_WIN)
+                hl = sum(r.marks.count(c) for c in MARK_LOSS)
+                # 星取表の勝敗が、API 集計 (補正後) か bout のどちらかと一致すれば採用。
+                # 両方と違う行は不採用 (API の record が1日欠ける場所があるため bout 単独では判定しない)
+                if (hw, hl) == (w, l) or (bo[2] and (hw, hl) == (bo[0], bo[1])) or (r.wins, r.losses) == (w, l):
+                    side_ok.append((b, rid, r.heya_jp, r.shikona_jp, r.age, r.heya_jp != ""))
+                else:
+                    fail_reasons["wl_mismatch"] += 1
+            # 並びがずれている場所 (その側の一致率が低い) は丸ごと不採用にする安全弁
+            if side_n and len(side_ok) / side_n < 0.8:
+                fail_reasons["side_rejected_low_agreement"] += 1
+                stats["rows_rejected_by_side_guard"] += len(side_ok)
+                continue
+            for b_, rid, h, sj, age, has in side_ok:
+                if not has:
+                    fail_reasons["no_heya_text"] += 1
+                    continue
+                found.append((b_, rid, h, sj, age))
+    counts = Counter(h for _, _, h, _, _ in found)
+    norm = normalize_heya_names(counts)
+    dup = Counter((b, rid) for b, rid, *_ in found)
+    if any(v > 1 for v in dup.values()):
+        raise RuntimeError("duplicate heya rows: %s" % [k for k, v in dup.items() if v > 1][:5])
+    con.executemany("INSERT INTO rikishi_basho_heya VALUES (?,?,?,?,?,?,'sumo-hositori.com')",
+                    [(b, rid, h, norm[h], sj, age) for b, rid, h, sj, age in found])
+    prev: dict[int, tuple[str, str]] = {}
+    changes = 0
+    for b, rid, h in con.execute("SELECT basho_id, rikishi_id, heya_norm FROM rikishi_basho_heya ORDER BY rikishi_id, basho_id").fetchall():
+        if rid in prev and prev[rid][1] != h:
+            con.execute("INSERT INTO heya_change VALUES (?,?,?,?,?)", (rid, prev[rid][0], b, prev[rid][1], h))
+            changes += 1
+        prev[rid] = (b, h)
+    log(f"heya: {len(found)} rows stored; stats={dict(stats)}; rejected/notes={dict(fail_reasons)}; "
+        f"distinct raw={len(counts)} norm={len(set(norm.values()))}; changes={changes}")
