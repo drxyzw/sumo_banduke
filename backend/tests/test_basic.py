@@ -4,13 +4,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sumo_data.build import is_tsukedashi, parse_rank
+from prepare_data.build import is_tsukedashi, parse_rank
 from collections import Counter
 
-from sumo_data.build import build
-from sumo_data.enrich import apply_corrections, fix_sekitori_absences, normalize_heya_names
-from sumo_data.hositori import hositori_targets, page_basho_id, parse_basho, parse_index, parse_record
-from sumo_data.fetch import DIVISIONS, _write_json, basho_ids, is_final, next_basho
+from prepare_data.build import build
+from prepare_data.enrich import apply_corrections, fix_sekitori_absences, normalize_heya_names
+from prepare_data.hositori import hositori_targets, page_basho_id, parse_basho, parse_index, parse_record
+from prepare_data.fetch import DIVISIONS, _write_json, basho_ids, is_final, next_basho
 
 
 class ParseRankTest(unittest.TestCase):
@@ -213,7 +213,7 @@ class HositoriTest(unittest.TestCase):
         norm = normalize_heya_names(Counter({"二所関": 5, "二所ノ関": 2, "立浪": 9}))
         self.assertEqual(norm["二所関"], "二所ノ関")
         self.assertEqual(norm["立浪"], "立浪")
-        from sumo_data.enrich import KNOWN_HEYA_ALIASES
+        from prepare_data.enrich import KNOWN_HEYA_ALIASES
         self.assertEqual(normalize_heya_names(Counter({"三保関": 3}))["三保関"], KNOWN_HEYA_ALIASES["三保関"])
 
 

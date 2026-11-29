@@ -5,10 +5,10 @@
 ## コマンド
 
 ```
-python -m sumo_data [--data-dir DIR] fetch [--first YYYYMM] [--last YYYYMM] [--workers 4] [--force]
-python -m sumo_data [--data-dir DIR] build
-python -m sumo_data [--data-dir DIR] update        # fetch + build
-python -m sumo_data [--data-dir DIR] fetch-hositori [--interval 3]   # 部屋情報の元データ (星取表) をキャッシュ
+python -m prepare_data [--data-dir DIR] fetch [--first YYYYMM] [--last YYYYMM] [--workers 4] [--force]
+python -m prepare_data [--data-dir DIR] build
+python -m prepare_data [--data-dir DIR] update        # fetch + build
+python -m prepare_data [--data-dir DIR] fetch-hositori [--interval 3]   # 部屋情報の元データ (星取表) をキャッシュ
 python -m unittest discover -s tests -t .
 ```
 
@@ -42,7 +42,7 @@ gzip を要求すると約18KBになり数秒で返る。それでもサーバ�
 ## 既知の制限
 - 部屋 (heya) の履歴は API に無い (`/rikishi/{id}`, `/ranks`, `/shikonas`, `/measurements` を確認: 部屋は現在値のみ)。
   部屋の移籍・閉鎖は過去の場所には反映されない。
-- `--data-dir` はサブコマンドの**前**に置く (`python -m sumo_data --data-dir X fetch`)。既定は `backend/data`。
+- `--data-dir` はサブコマンドの**前**に置く (`python -m prepare_data --data-dir X fetch`)。既定は `backend/data`。
 - `fetch` の既定の最終場所は「今日より後の次の場所」(番付は開催約2週間前に公開されるため)。
   未公開の間は空応答で、確定扱いにしない (確定は endDate+2日 過ぎ、または既知の中止 201103/202005 のみ)。
   毎回その場所を1リクエストだけ試し、公開されたら取り込む。開催中は確定せず毎回取り直す。

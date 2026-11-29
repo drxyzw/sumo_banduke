@@ -1,9 +1,9 @@
 """使い方 (backend/ で実行):
 
-    python -m sumo_data fetch            # 未取得・未確定の場所だけ API から取得
-    python -m sumo_data fetch --force --first 202611   # 指定範囲を強制再取得
-    python -m sumo_data build            # data/raw から data/sumo.db を再構築
-    python -m sumo_data update           # fetch + build
+    python -m prepare_data fetch            # 未取得・未確定の場所だけ API から取得
+    python -m prepare_data fetch --force --first 202611   # 指定範囲を強制再取得
+    python -m prepare_data build            # data/raw から data/sumo.db を再構築
+    python -m prepare_data update           # fetch + build
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog="sumo_data")
+    p = argparse.ArgumentParser(prog="prepare_data")
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("fetch", "update"):
         sp = sub.add_parser(name)
