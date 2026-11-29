@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from pathlib import Path
@@ -40,6 +41,7 @@ CREATE TABLE bout (
     basho_id TEXT NOT NULL, day INTEGER NOT NULL, rikishi_id INTEGER NOT NULL,
     opponent_id INTEGER,           -- 休場(absent)は NULL
     result TEXT NOT NULL,          -- win/loss/absent (API の 'fusen win'/'fusen loss' は win/loss + fusen=1 に正規化)
+    is_playoff INTEGER NOT NULL,   -- 1: day>15 (優勝決定戦など。W-L 集計には含めない)
     fusen INTEGER NOT NULL,        -- 1: 不戦勝/不戦敗 (kimarite は 'fusen')
     kimarite TEXT,
     division TEXT NOT NULL,        -- rikishi_id 側の所属階級
@@ -74,6 +76,14 @@ def is_tsukedashi(rank: str | None) -> bool:
     return bool(rank) and re.search(r"\bTD\b", rank) is not None
 
 
+def _txt(x):
+    """マスタの空文字・'-' プレースホルダを NULL に。"""
+    if x is None:
+        return None
+    x = str(x).strip()
+    return None if x in ("", "-") else x
+
+
 def _num(x):
     return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
@@ -91,15 +101,23 @@ def build(raw: Path, db_path: Path, log=print) -> None:
     for r in master:
         con.execute(
             "INSERT OR REPLACE INTO rikishi VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
-            (r["id"], r.get("shikonaEn"), r.get("shikonaJp"), r.get("heya") or None,
-             (r.get("birthDate") or "")[:10] or None, r.get("shusshin") or None,
+            (r["id"], _txt(r.get("shikonaEn")), _txt(r.get("shikonaJp")), _txt(r.get("heya")),
+             (_txt(r.get("birthDate")) or "")[:10] or None, _txt(r.get("shusshin")),
              _num(r.get("height")) or None, _num(r.get("weight")) or None,
-             r.get("debut") or None, (r.get("intai") or "")[:10] or None,
+             _txt(r.get("debut")), (_txt(r.get("intai")) or "")[:10] or None,
              r.get("sumodbId"), r.get("nskId")))
     known = {r["id"] for r in master}
 
     # --- basho / banzuke / bout
+    state_path = raw / "state.json"
+    final_ids = set(json.loads(state_path.read_text()).get("final", [])) if state_path.exists() else set()
+    missing_meta = sorted(b for b in final_ids if not (raw / "basho" / f"{b}.json.gz").exists())
+    if missing_meta:
+        raise RuntimeError(f"state.json で確定済みなのにキャッシュが無い場所: {missing_meta}")
+
     extra: dict[int, str] = {}  # マスタに無い力士: id -> shikona
+    remaps: list[tuple[str, int, int, str]] = []  # (basho, 元ID, 置換先ID, 種別)
+    unmatched: set[tuple[str, int]] = set()
     n_basho = 0
     for meta_path in sorted((raw / "basho").glob("*.json.gz")):
         bid = meta_path.name.split(".")[0]
@@ -107,31 +125,97 @@ def build(raw: Path, db_path: Path, log=print) -> None:
         start, end = _parse_date(meta.get("startDate")), _parse_date(meta.get("endDate"))
         banzuke_dir = raw / "banzuke" / bid
         has_data = int(end is not None and banzuke_dir.exists())
+        if end is not None and not has_data and bid in final_ids:
+            raise RuntimeError(f"{bid}: 開催済みなのに番付キャッシュが無い")
         con.execute("INSERT INTO basho VALUES (?,?,?,?,?)",
                     (bid, start and start.isoformat(), end and end.isoformat(),
                      meta.get("location") or None, has_data))
         if not has_data:
             continue
         n_basho += 1
-        entries = []  # (rank_value, side_order, list_order, division, entry)
-        for div in DIVISIONS:
+        entries = []  # (division index, rank_value, side_order, list_order, division, entry)
+        for di, div in enumerate(DIVISIONS):
             p = banzuke_dir / f"{div}.json.gz"
             if not p.exists():
-                continue
+                raise RuntimeError(f"{bid}: {div}.json.gz が無い (取得が不完全。fetch を再実行)")
             data = read_json(p)
             for side in ("east", "west"):
                 for i, e in enumerate(data.get(side) or []):
-                    entries.append((e.get("rankValue") or 10**6, 0 if side == "east" else 1, i, div, e))
-        entries.sort(key=lambda t: t[:3])
-        for order, (rv, _, _, div, e) in enumerate(entries, 1):
+                    e = dict(e, _list_side="East" if side == "east" else "West")
+                    entries.append((di, e.get("rankValue") or 10**6, 0 if side == "east" else 1, i, div, e))
+        if not entries:
+            raise RuntimeError(f"{bid}: 開催日付ありだが6階級の番付がすべて空 (未公開の応答を保存した可能性。fetch --force で再取得)")
+        entries.sort(key=lambda t: t[:4])
+        in_banzuke = {t[5]["rikishiID"] for t in entries}
+        by_name: dict[str, set[int]] = {}
+        for t in entries:
+            by_name.setdefault((t[5].get("shikonaEn") or "").rstrip("#").strip(), set()).add(t[5]["rikishiID"])
+
+        # --- 対戦相手IDの補正 (2パス)。番付内の力士の ID/シコ名と、相手側の記録 (鏡) を突き合わせる。
+        bz_name = {t[5]["rikishiID"]: (t[5].get("shikonaEn") or "").rstrip("#").strip() for t in entries}
+        slots = []  # (力士, 日, スロット) 取組のあるスロットのみ
+        for t in entries:
+            for day, slot in enumerate(t[5].get("record") or [], 1):
+                if slot.get("opponentID") and slot.get("result") not in ("", "absent"):
+                    slots.append((t[5]["rikishiID"], day, slot))
+
+        def mirror_of(owner, day, faced):
+            return faced.get((day, owner), set()) & in_banzuke
+
+        # パス1: 番付に載っていない幽霊ID (202503 の 9036 等) を実在力士に付け替える。
+        #   (1) その日 owner と当たったと相手側が記録している力士が一意ならそれ (綴り違いにも強い)
+        #   (2) なければ同シコ名 ('#' 除く) の番付内の力士が一意ならそれ
+        raw_faced: dict[tuple[int, int], set[int]] = {}
+        for rid, day, slot in slots:
+            raw_faced.setdefault((day, slot["opponentID"]), set()).add(rid)
+        fixed: dict[tuple[int, int], int] = {}
+        for rid, day, slot in slots:
+            opp = slot["opponentID"]
+            if opp not in in_banzuke:
+                cands = mirror_of(rid, day, raw_faced)
+                if len(cands) != 1:
+                    cands = by_name.get((slot.get("opponentShikonaEn") or "").rstrip("#").strip(), set())
+                if len(cands) == 1 and next(iter(cands)) != rid:
+                    new = next(iter(cands))
+                    remaps.append((bid, opp, new, "phantom"))
+                    opp = new
+            fixed[(rid, day)] = opp
+
+        # パス2: 番付内の別人IDが振られている場合 (202503: 実在の 598 'Soga' が ID 466 で現れる)。
+        #   スロットのシコ名が、そのIDの番付上のシコ名と異なる場合だけ対象。名前が一致するスロット
+        #   (466 'Souga' 本人の記録など) は絶対に触らない。補正後の記録で鏡を引き、一意に別の力士を
+        #   指し、かつ元の相手の記録が owner を指していないときだけ付け替える。
+        fixed_faced: dict[tuple[int, int], set[int]] = {}
+        for (rid, day), opp in fixed.items():
+            fixed_faced.setdefault((day, opp), set()).add(rid)
+        for rid, day, slot in slots:
+            opp = fixed[(rid, day)]
+            sname = (slot.get("opponentShikonaEn") or "").rstrip("#").strip()
+            if opp not in in_banzuke or not sname or sname == bz_name.get(opp):
+                continue
+            if fixed.get((opp, day)) == rid:
+                continue
+            cands = mirror_of(rid, day, fixed_faced)
+            if len(cands) != 1:
+                cands = by_name.get(sname, set())
+            if len(cands) == 1 and next(iter(cands)) not in (rid, opp):
+                new = next(iter(cands))
+                remaps.append((bid, opp, new, "in_banzuke"))
+                fixed[(rid, day)] = new
+
+        for order, (_, rv, _, _, div, e) in enumerate(entries, 1):
             rid = e["rikishiID"]
             name, num, side = parse_rank(e.get("rank"))
-            side = side or (e.get("side") or None)
+            td = is_tsukedashi(e.get("rank"))
+            if side is None:
+                side = e["_list_side"]  # 'Makushita 60' のように東西が無い表記は所属リストから
+                if num is not None and div == "Makushita" and not td:
+                    td = True  # 東西なしの幕下番付は付出 (API が TD を付け忘れたもの)
             if rid not in known:
                 extra.setdefault(rid, e.get("shikonaEn"))
             con.execute(
                 "INSERT OR REPLACE INTO banzuke VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (bid, rid, div, e.get("rank"), e.get("rankValue"), name, num, int(is_tsukedashi(e.get("rank"))), side, order,
+                (bid, rid, div, e.get("rank"), e.get("rankValue"), name, num, int(td), side, order,
                  e.get("shikonaEn"), e.get("wins"), e.get("losses"), e.get("absences")))
             for day, slot in enumerate(e.get("record") or [], 1):
                 res = slot.get("result") or ""
@@ -139,11 +223,20 @@ def build(raw: Path, db_path: Path, log=print) -> None:
                     continue  # その日は取組なし
                 fusen = int(res.startswith("fusen"))
                 res = res.removeprefix("fusen").strip() if fusen else res
-                opp = slot.get("opponentID") or None  # 0/欠落 -> NULL
-                con.execute("INSERT OR REPLACE INTO bout VALUES (?,?,?,?,?,?,?,?)",
-                            (bid, day, rid, opp, res, fusen, slot.get("kimarite") or None, div))
+                if res == "absent":
+                    # 202503 以降 API は休場スロットに実在しない相手ID(7402)を入れる。常に NULL にする
+                    opp, kim = None, None
+                else:
+                    opp = slot.get("opponentID") or None  # 0/欠落 -> NULL
+                    if opp:
+                        opp = fixed[(rid, day)]
+                    kim = slot.get("kimarite") or None
+                con.execute("INSERT OR REPLACE INTO bout VALUES (?,?,?,?,?,?,?,?,?)",
+                            (bid, day, rid, opp, res, int(day > 15), fusen, kim, div))
                 if opp and opp not in known:
                     extra.setdefault(opp, slot.get("opponentShikonaEn"))
+                    if opp not in in_banzuke:
+                        unmatched.add((bid, opp))
     for rid, name in extra.items():
         con.execute("INSERT OR IGNORE INTO rikishi (rikishi_id, shikona_en, in_master) VALUES (?,?,0)",
                     (rid, name))
@@ -151,3 +244,6 @@ def build(raw: Path, db_path: Path, log=print) -> None:
     con.close()
     tmp.replace(db_path)
     log(f"built {db_path} (basho with data: {n_basho}, rikishi not in master: {len(extra)})")
+    by_kind = {k: sum(1 for r in remaps if r[3] == k) for k in ("phantom", "in_banzuke")}
+    log(f"opponent id remaps (bouts): phantom={by_kind['phantom']}, in_banzuke={by_kind['in_banzuke']}; "
+        f"unmatched opponents not in that basho's banzuke: {len(unmatched)} pairs")

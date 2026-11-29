@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import gzip
 import json
+import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -20,6 +21,19 @@ FIRST_BASHO = "195803"  # sumo-api.com で番付が取得できる最初の場�
 BASHO_MONTHS = (1, 3, 5, 7, 9, 11)
 # 場所終了後、API 側のデータが揃うまでの猶予
 SETTLE_DAYS = 2
+# 開催されなかった (API にデータが無い) 場所。これ以外のデータなし場所は確定扱いにせず次回再取得する。
+KNOWN_CANCELLED = {"201103", "202005"}
+
+
+def next_basho(today: dt.date) -> str:
+    """今日より後に始まる (月が今月より後の) 次の場所。番付は開催約2週間前に公開される。"""
+    ym = today.strftime("%Y%m")
+    for year in (today.year, today.year + 1):
+        for m in BASHO_MONTHS:
+            b = f"{year}{m:02d}"
+            if b > ym:
+                return b
+    raise AssertionError("unreachable")
 
 
 def basho_ids(first: str, last: str) -> list[str]:
@@ -56,8 +70,8 @@ def is_final(basho_id: str, meta: dict, today: dt.date) -> bool:
     end = _parse_date(meta.get("endDate"))
     if end is not None:
         return end + dt.timedelta(days=SETTLE_DAYS) < today
-    # データのない場所 (中止など): 開催月を過ぎていれば確定扱い
-    return basho_id < today.strftime("%Y%m")
+    # データのない場所: 既知の中止場所だけ確定。それ以外 (未公開・取得漏れ) は次回再試行する。
+    return basho_id in KNOWN_CANCELLED
 
 
 class Fetcher:
@@ -85,11 +99,18 @@ class Fetcher:
         _write_json(self.raw / "basho" / f"{basho_id}.json.gz", meta)
         has_data = bool(meta.get("date")) and _parse_date(meta.get("endDate")) is not None
         if has_data:
+            # 6階級すべて取得できてから一括で置き換える (部分的な場所ディレクトリを残さない)
+            final_dir = self.raw / "banzuke" / basho_id
+            tmp_dir = final_dir.with_name(basho_id + ".tmp")
+            shutil.rmtree(tmp_dir, ignore_errors=True)
             for div in DIVISIONS:
                 data = self.api.get(f"basho/{basho_id}/banzuke/{div}")
-                _write_json(self.raw / "banzuke" / basho_id / f"{div}.json.gz", data)
+                _write_json(tmp_dir / f"{div}.json.gz", data)
+            shutil.rmtree(final_dir, ignore_errors=True)
+            tmp_dir.rename(final_dir)
         if is_final(basho_id, meta, self.today):
-            self.final.add(basho_id)
+            with self._lock:
+                self.final.add(basho_id)
         self._save_state()
         return "fetched" if has_data else "empty"
 
@@ -109,7 +130,9 @@ class Fetcher:
 
     def run(self, first: str = FIRST_BASHO, last: str | None = None, force: bool = False,
             log=print, workers: int = 4) -> None:
-        last = last or self.today.strftime("%Y%m")
+        # 次の場所まで含める: 番付は開催前に公開され、予測にはそれが欲しい。
+        # 終了日+2日を過ぎるまで確定扱いにならないので、公開前の空応答や途中の番付が固定されることはない。
+        last = last or next_basho(self.today)
         todo = [b for b in basho_ids(first, last) if force or b not in self.final]
         log(f"対象 {len(todo)} 場所 (workers={workers})")
         done = 0
