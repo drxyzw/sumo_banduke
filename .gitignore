@@ -1,0 +1,12 @@
+# ローカルデータ (sumo-api.com から再取得・再構築可能)
+backend/data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Quarto
+frontend/_site/
+frontend/.quarto/
