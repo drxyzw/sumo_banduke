@@ -1,0 +1,201 @@
+---
+title: "大相撲 番付予想モデルの検証"
+subtitle: "前場所の成績から次場所の番付をどこまで当てられるか — モデルの精度は時代でどう変わったか"
+execute:
+  echo: false
+---
+
+```{ojs}
+import {MODELS, MODEL_IDS, modelJa, modelColor, modelDash, modelBase, DIVISIONS, divJa, METRICS, metricById, DECADES, decJa, legend, bashoJa} from "./lib/common.js"
+metrics = FileAttachment("data/metrics.csv").csv({typed: true})
+timeline = FileAttachment("data/timeline.csv").csv({typed: true})
+meta = FileAttachment("data/meta.json").json()
+```
+
+幕下以下を含む全力士について、**場所 t の成績から次場所 t+1 の番付位置を予想**し、実際の番付と比べた結果です
+(1965年1月場所〜${bashoJa(meta.last_target)} の各場所を、その場所より前のデータだけで学習して予想: ウォークフォワード評価)。
+横綱・大関の昇降や三役の昇進のように、時代とともに運用が変わる部分に注目して、**最良のモデルと効いている要因が時代でどう変わるか**を見るのが狙いです。
+
+::: {.note .warn}
+**この結果は「オラクルあり」の第1段階 (Phase 1) です。** 次場所の番付の枠 (地位・枚数・東西の並び) と、段の境界をまたぐ人数を実際の値から与えています。
+実際の予想ではこれらも予測する必要があるため、ここに出る一致率は楽観的です。詳しくは [手法と限界](method.qmd) を見てください。
+:::
+
+## 要点
+
+```{ojs}
+find = (model, division, config = "all") => metrics.find(d => d.config === config && d.model === model && d.division === division && d.decade === "all")
+mkAll = find("lgbm", "Makuuchi")
+jrAll = find("lgbm", "Juryo")
+mkStay = find("stay", "Makuuchi")
+allAll = find("lgbm", "all")
+card = (v, l) => `<div class="card-stat"><div class="v">${v}</div><div class="l">${l}</div></div>`
+html`<div class="cards">
+${card(d3.format(",")(meta.evaluated_rows), `評価した力士の遷移 (${meta.target_basho}場所)`)}
+${card(d3.format(".1%")(mkAll.exact), "幕内: 枠まで完全一致 (LightGBM)。据え置きは " + d3.format(".1%")(mkStay.exact))}
+${card(d3.format(".1%")(mkAll.w1), "幕内: ±1枠以内 (半枚以内のずれ)")}
+${card(d3.format(".2f")(mkAll.mae) + " 枠", "幕内: 平均のずれ (1枠=半枚)")}
+${card(d3.format(".1%")(jrAll.exact), "十両: 枠まで完全一致")}
+${card(d3.format(".3f")(allAll.k_stat), "関取全体 (幕内+十両) の地位 κ (横綱〜十両〜幕下以下)")}
+${card(d3.format(".3f")(allAll.k_div), "段の昇進・陥落 κ (全段)")}
+</div>`
+```
+
+```{ojs}
+mk = m => find(m, "Makuuchi").exact
+html`<ul>
+<li>幕内・十両ではモデルの差がはっきり出ます。幕内の完全一致率は、据え置き ${d3.format(".0%")(mk("stay"))}、
+<b>単純な「勝ち越し幅に比例」(net_fit)</b> ${d3.format(".0%")(mk("net_fit"))}、<b>位置帯ごとに傾きを変えた線形</b> ${d3.format(".0%")(mk("region_slope"))}、
+<b>交互作用を持つ線形モデル</b> ${d3.format(".0%")(mk("linear"))}、<b>LightGBM</b> ${d3.format(".0%")(mk("lgbm"))}、<b>ランダムフォレスト</b> ${d3.format(".0%")(mk("rf"))} と進みます。</li>
+<li>一方で、成績が同じ力士が何百人もいる<b>下位の段</b>では、どのモデルでも枠まで完全に当てるのは1割台以下です (幕下 ${d3.format(".0%")(find("lgbm", "Makushita").exact)}、三段目 ${d3.format(".0%")(find("lgbm", "Sandanme").exact)}、序二段 ${d3.format(".0%")(find("lgbm", "Jonidan").exact)}、LightGBM)。
+同じ成績の中の並びは、成績以外の事情で決まる部分が大きいためだと考えられます。</li>
+</ul>`
+```
+
+
+- 「完全一致」は厳しい指標なので、**QWK** (順位のずれの大きさを加味)、**昇降κ・地位κ** (昇進・陥落などの境界の当たり外れ) も併記しています。
+
+## モデルの精度の推移
+
+```{ojs}
+viewof division = Inputs.select(DIVISIONS.map(d => d.id), {label: "段", format: id => divJa[id], value: "Makuuchi"})
+viewof metric = Inputs.select(METRICS.map(m => m.id), {label: "指標", format: id => metricById[id].ja, value: "exact"})
+viewof cfg = Inputs.radio(["all", "r10"], {label: "学習データ", format: c => c === "all" ? "過去すべて (拡張窓)" : "直近10年だけ", value: "all"})
+```
+
+```{ojs}
+//| echo: false
+modelsShown = cfg === "all" ? MODEL_IDS : MODEL_IDS.filter(m => m !== "stay" && m !== "net_half")
+decData = metrics.filter(d => d.config === cfg && d.division === division && d.decade !== "all" && d.model != null && d[metric] != null)
+isLow = metricById[metric].better === "low"
+mfmt = d3.format(metricById[metric].fmt)
+yDom = d3.extent(decData, d => d[metric])
+html`<div class="legend">${legend(modelsShown)}</div>`
+```
+
+```{ojs}
+Plot.plot({
+  width: Math.min(width, 900), height: 420, marginRight: 90, marginLeft: 55,
+  x: {domain: DECADES, label: null, tickFormat: decJa},
+  y: {label: metricById[metric].ja, grid: true, tickFormat: metricById[metric].fmt.includes("%") ? "%" : undefined, zero: metric === "mae"},
+  marks: [
+    ...modelsShown.flatMap(mid => {
+      const data = decData.filter(d => d.model === mid);
+      const base = modelBase[mid];
+      return [
+        Plot.line(data, {x: "decade", y: metric, stroke: modelColor[mid], strokeWidth: base ? 1.5 : 2.5, strokeDasharray: modelDash[mid]}),
+        Plot.dot(data, {x: "decade", y: metric, fill: modelColor[mid], r: base ? 2.5 : 4,
+          title: d => `${modelJa[mid]}\n${decJa(d.decade)}: ${mfmt(d[metric])}\n(n=${d3.format(",")(d.n)})`, tip: true}),
+        ...(base ? [] : [Plot.text(data.slice(-1), {x: "decade", y: metric, text: () => modelJa[mid], fill: modelColor[mid], dx: 8, textAnchor: "start", fontSize: 11})])
+      ];
+    })
+  ]
+})
+```
+
+::: {.note}
+指標の読み方: 完全一致率は「予想した枠が実際の枠と地位・枚数・東西まで同じ」割合、±1枠は 1枠 (= 半枚) 以内のずれ、
+平均絶対誤差は枠単位のずれの平均です。QWK は段内の順位の一致度 (東西を区別した半枚単位で、ずれが大きいほど重く減点)、
+昇降κ・地位κは偶然の一致を除いた分類の一致度で、1 に近いほど良いです。**昇降κ・地位κは「場所 t の段」別の集計**で、それ以外は「実際の次場所の段」別です。
+:::
+
+## 場所ごとの推移 (移動平均)
+
+```{ojs}
+viewof tdiv = Inputs.select(["Makuuchi", "Juryo", "Makushita", "all"], {label: "段", format: id => divJa[id], value: "Makuuchi"})
+viewof tmetric = Inputs.select(["exact", "w1", "mae"], {label: "指標", format: id => metricById[id].ja, value: "exact"})
+viewof tk = Inputs.range([1, 36], {label: "移動平均の場所数", step: 1, value: 12})
+viewof tmodels = Inputs.checkbox(MODEL_IDS, {label: "モデル", format: id => modelJa[id], value: ["stay", "net_fit", "linear", "lgbm", "rf"]})
+```
+
+```{ojs}
+tdata = timeline.filter(d => d.division === tdiv && tmodels.includes(d.model))
+  .map(d => ({...d, date: new Date(Math.floor(d.basho / 100), (d.basho % 100) - 1, 1)}))
+Plot.plot({
+  width: Math.min(width, 1000), height: 400, marginLeft: 55,
+  x: {label: null, type: "time"},
+  y: {label: metricById[tmetric].ja, grid: true, tickFormat: metricById[tmetric].fmt.includes("%") ? "%" : undefined, zero: tmetric === "mae"},
+  marks: tmodels.map(mid => Plot.lineY(tdata.filter(d => d.model === mid),
+    Plot.windowY({k: tk, reduce: "mean"}, {x: "date", y: tmetric, stroke: modelColor[mid], strokeWidth: modelBase[mid] ? 1.4 : 2.2, strokeDasharray: modelDash[mid]})))
+})
+```
+
+```{ojs}
+html`<div class="legend">${legend(tmodels)}</div>`
+```
+
+## 各時代で最良のモデル
+
+```{ojs}
+viewof bmetric = Inputs.select(["exact", "w1", "mae", "qwk", "k_div", "k_stat"], {label: "指標", format: id => metricById[id].ja, value: "exact"})
+```
+
+```{ojs}
+bestRows = {
+  const low = metricById[bmetric].better === "low";
+  const out = [];
+  for (const div of DIVISIONS.map(d => d.id)) {
+    for (const dec of DECADES) {
+      const c = metrics.filter(d => d.config === "all" && d.division === div && d.decade === dec && d[bmetric] != null);
+      if (!c.length) continue;
+      const best = low ? d3.least(c, d => d[bmetric]) : d3.greatest(c, d => d[bmetric]);
+      out.push({div: divJa[div], dec, model: best.model, value: best[bmetric]});
+    }
+  }
+  return out;
+}
+Plot.plot({
+  width: Math.min(width, 900), height: 300, marginLeft: 70,
+  x: {domain: DECADES, label: null, tickFormat: decJa}, y: {domain: DIVISIONS.map(d => divJa[d.id]), label: null},
+  marks: [
+    Plot.cell(bestRows, {x: "dec", y: "div", fill: d => modelColor[d.model], tip: true,
+      title: d => `${d.div} ${decJa(d.dec)}\n最良: ${modelJa[d.model]} (${d3.format(metricById[bmetric].fmt)(d.value)})`}),
+    Plot.text(bestRows, {x: "dec", y: "div", text: d => modelJa[d.model].replace("ランダムフォレスト", "RF").replace("LightGBM", "LGBM").replace("線形 (交互作用)", "線形"), fill: "white", fontSize: 11, fontWeight: 600})
+  ]
+})
+```
+
+```{ojs}
+html`<div class="legend">${legend(["linear", "lgbm", "rf", "region_slope", "net_fit"])}</div>`
+bestMk = DECADES.map(dec => {
+  const c = metrics.filter(d => d.config === "all" && d.division === "Makuuchi" && d.decade === dec && d.exact != null);
+  const b = d3.greatest(c, d => d.exact);
+  return `${decJa(dec)}: ${modelJa[b.model]} (${d3.format(".1%")(b.exact)})`;
+})
+html`<p>幕内の完全一致率で見た各年代の最良モデル — ${bestMk.join(" / ")}</p>`
+```
+
+```{ojs}
+dm = (m, dec) => metrics.find(d => d.config === "all" && d.model === m && d.division === "Makuuchi" && d.decade === dec).exact
+html`<div class="note"><b>読み取れること (幕内・十両)</b>: 最良のモデルは、ほとんどの年代で LightGBM かランダムフォレスト (木のモデル) です。
+線形モデルは1960年代には木のモデルと互角でしたが (幕内 ${d3.format(".1%")(dm("linear", "1960s"))} 対 ${d3.format(".1%")(dm("lgbm", "1960s"))})、
+近年は差が開きます (2020年代: 線形 ${d3.format(".1%")(dm("linear", "2020s"))}、LightGBM ${d3.format(".1%")(dm("lgbm", "2020s"))})。
+位置や勝ち越し幅の効き方が単純な直線で表しにくくなっている (または時代で変わっている) ことを示唆しますが、原因までは検証していません。
+学習に使う期間は、線形では直近10年だけの方が良く、木のモデルでは過去すべてを使う方が幕内・十両で良い結果でした (下の図)。</div>`
+```
+
+## 学習期間: 過去すべて vs 直近10年
+
+直近10年だけで学習したときの完全一致率から、過去すべてで学習したときの値を引いた差です。**正なら「直近10年だけ」のほうが良い**ことを表します。
+
+```{ojs}
+winData = ["linear", "lgbm", "rf"].flatMap(m => ["Makuuchi", "Juryo", "Makushita", "Sandanme", "Jonidan", "Jonokuchi"].map(div => {
+  const a = metrics.find(d => d.config === "all" && d.model === m && d.division === div && d.decade === "all");
+  const r = metrics.find(d => d.config === "r10" && d.model === m && d.division === div && d.decade === "all");
+  return {model: m, division: div, delta: r.exact - a.exact, all: a.exact, r10: r.exact};
+}))
+Plot.plot({
+  width: Math.min(width, 900), height: 320, marginBottom: 20,
+  x: {axis: null}, fx: {label: null, domain: ["Makuuchi", "Juryo", "Makushita", "Sandanme", "Jonidan", "Jonokuchi"], tickFormat: id => divJa[id]},
+  y: {label: "完全一致率の差 (直近10年 − 過去すべて)", tickFormat: "+%", grid: true},
+  marks: [Plot.barY(winData, {fx: "division", x: "model", y: "delta", fill: d => modelColor[d.model], tip: true,
+    title: d => `${divJa[d.division]} ${modelJa[d.model]}\n過去すべて ${d3.format(".1%")(d.all)} → 直近10年 ${d3.format(".1%")(d.r10)}`}),
+    Plot.ruleY([0])]
+})
+```
+
+```{ojs}
+html`<div class="legend">${legend(["linear", "lgbm", "rf"])}</div>`
+```
+
+次: [時代別の要因](factors.qmd) / [横綱・大関](yokozuna-ozeki.qmd) / [番付エクスプローラー](explorer.qmd) / [手法と限界](method.qmd)

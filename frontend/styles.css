@@ -1,0 +1,34 @@
+/* ダッシュボード共通のスタイル。色は Bootstrap の変数でライト/ダークに追従する */
+.cards { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1rem 0 1.5rem; }
+.card-stat { flex: 1 1 11rem; border: 1px solid var(--bs-border-color, #ccc); border-radius: 6px; padding: 0.6rem 0.9rem; }
+.card-stat .v { font-size: 1.6rem; font-weight: 600; line-height: 1.2; }
+.card-stat .l { font-size: 0.8rem; opacity: 0.75; }
+.note { border-left: 4px solid var(--bs-info, #17a2b8); padding: 0.4rem 0.9rem; margin: 1rem 0; background: rgba(127,127,127,0.08); }
+.warn { border-left-color: var(--bs-warning, #e69f00); }
+table.tbl { border-collapse: collapse; font-size: 0.9rem; }
+table.tbl th, table.tbl td { padding: 0.2rem 0.6rem; border-bottom: 1px solid var(--bs-border-color, #ccc); text-align: right; }
+table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.85rem; margin: 0.3rem 0; }
+.legend .sw { display: inline-block; width: 1.4rem; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 0.3rem; }
+/* 番付エクスプローラー */
+.banzuke-wrap { display: flex; gap: 1.5rem; flex-wrap: wrap; align-items: flex-start; }
+table.bz { border-collapse: collapse; font-size: 0.82rem; }
+table.bz th { padding: 0.15rem 0.5rem; }
+table.bz td { border: 1px solid var(--bs-border-color, #ccc); padding: 0.15rem 0.4rem; min-width: 8.5rem; vertical-align: top; }
+table.bz td.rk { min-width: 4.5rem; background: rgba(127,127,127,0.1); font-weight: 600; }
+table.bz td.ex { background: rgba(0,158,115,0.20); }
+table.bz td.n1 { background: rgba(230,159,0,0.25); }
+table.bz td.ms { background: rgba(213,94,0,0.30); }
+table.bz td.fx { font-style: italic; opacity: 0.8; }
+table.bz .sub { font-size: 0.72rem; opacity: 0.8; display: block; }
+.err { font-weight: 700; }
+.ctl { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 0.8rem; }
+
+/* 狭い画面: 番付の表は横スクロールできるようにして、左右に並べずに縦に積む */
+.banzuke-wrap > div { max-width: 100%; overflow-x: auto; }
+@media (max-width: 700px) {
+  .banzuke-wrap { flex-direction: column; gap: 1rem; }
+  table.bz td { min-width: 6.2rem; font-size: 0.75rem; }
+  table.bz td.rk { min-width: 3.5rem; }
+  .card-stat { flex: 1 1 8rem; }
+}

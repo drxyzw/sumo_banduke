@@ -5,6 +5,7 @@
     python -m banzuke_model status                  # 昇進・陥落ルールと分類器の評価
     python -m banzuke_model evaluate --scale c --window 0 --models stay,net_half,net_fit,linear,lgbm,rf --tag main
     python -m banzuke_model kappa --scale b --models all --status none,rules --tag main   # 保存済みの予測から QWK・κ を計算 (status は none/rules のみ。clf は未対応)
+    python -m banzuke_model export-dashboard --out ../frontend/data   # ダッシュボード用データ (コミットする)。--no-hositori で漢字シコ名・部屋を除く
     python -m banzuke_model eras                    # 時代ごとの係数・特徴量重要度
     python -m banzuke_model report                  # 結果を data/model/results.json にまとめる
 """
@@ -32,13 +33,15 @@ def _dump(obj, name):
 
 def main():
     p = argparse.ArgumentParser(prog="banzuke_model")
-    p.add_argument("cmd", choices=["dataset", "hypothesis", "status", "evaluate", "kappa", "eras", "report"])
+    p.add_argument("cmd", choices=["dataset", "hypothesis", "status", "evaluate", "kappa", "eras", "report", "export-dashboard"])
     p.add_argument("--scale", default="c", choices=["a", "b", "c"], help="予測する尺度 (a=モデル区分内, b=番付全体, c=固定ラベル)")
     p.add_argument("--window", type=int, default=0, help="学習に使う直近年数 (0=拡張窓=全過去)")
     p.add_argument("--models", default="stay,net_half,net_fit,region_slope,linear,lgbm,rf")
     p.add_argument("--status", default="none,rules,clf", help="地位ルールの使い方 (none/rules/clf をカンマ区切り)")
     p.add_argument("--start", default="196501")
     p.add_argument("--tag", default="main")
+    p.add_argument("--no-hositori", action="store_true", help="export-dashboard: 漢字シコ名と部屋 (sumo-hositori 由来) を入れない")
+    p.add_argument("--out", default=str(BACKEND.parent / "frontend" / "data"), help="export-dashboard の出力先")
     a = p.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -122,6 +125,9 @@ def main():
         for k, v in {**wk, **mk}.items():
             pd.concat(v, ignore_index=True).to_csv(OUT / f"kappa_{a.tag}_{k}.csv", index=False)
         print("saved kappa_%s_*.csv" % a.tag)
+    elif a.cmd == "export-dashboard":
+        from .export import export_dashboard
+        export_dashboard(Path(a.out).resolve(), OUT, BACKEND / "data" / "sumo.db", use_hositori=not a.no_hositori)
     elif a.cmd == "eras":
         from .eras import importance_table, slope_table
         _dump(slope_table(tr), "era_slopes.json")

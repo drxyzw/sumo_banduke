@@ -1,0 +1,40 @@
+{
+ "generated_from": "backend/data/model (評価結果)",
+ "transitions": 279849,
+ "evaluated_rows": 251068,
+ "target_basho": 370,
+ "first_target": "196501",
+ "last_target": "202611",
+ "counts": {
+  "banzuke_rows": 289593,
+  "transitions_possible_t": 289000,
+  "continuing (t and t+1)": 279849,
+  "dataset rows": 279849,
+  "leaving (in t, not in t+1)": 9151,
+  "entering rows (in t+1, not in t)": 9016,
+  "  of which tsukedashi": 20,
+  "  of which re-entering (appeared earlier)": 685,
+  "  of which first appearance (not tsukedashi)": 8311
+ },
+ "models": [
+  "stay",
+  "net_half",
+  "net_fit",
+  "region_slope",
+  "linear",
+  "lgbm",
+  "rf"
+ ],
+ "divisions": [
+  "Makuuchi",
+  "Juryo",
+  "Makushita",
+  "Sandanme",
+  "Jonidan",
+  "Jonokuchi"
+ ],
+ "configs": {
+  "all": "拡張窓 (過去すべて)",
+  "r10": "直近10年窓"
+ }
+}

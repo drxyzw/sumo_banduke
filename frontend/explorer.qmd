@@ -1,0 +1,79 @@
+---
+title: "番付エクスプローラー"
+subtitle: "場所を選んで、実際の番付とモデルの予想を東西の枠ごとに見比べる"
+execute:
+  echo: false
+---
+
+```{ojs}
+import {modelJa, bashoJa, codeJa, codeRank, parseCode} from "./lib/common.js"
+explorer = FileAttachment("data/explorer.json").json()
+timeline = FileAttachment("data/timeline.csv").csv({typed: true})
+```
+
+選んだ場所の**幕内・十両**について、左が**実際の番付**、右が**予想した番付**です。予想は、前場所までの成績から各力士の次の位置を予測し、予測の順に**実際の枠** (地位・枚数・東西) へ割り当てたものです。
+右の色は、その枠に置いた力士の**ずれ** (枠 = 半枚) を表します: <span style="background:rgba(0,158,115,0.35);padding:0 .4rem">ぴったり</span>
+<span style="background:rgba(230,159,0,0.4);padding:0 .4rem">±1枠</span> <span style="background:rgba(213,94,0,0.45);padding:0 .4rem">2枠以上</span>
+<span style="font-style:italic;padding:0 .4rem;border:1px dashed gray">斜体</span> = 前場所に番付に載っていない力士の枠 (新規・再入幕・付出など。Phase 1 では実際のままにしています)。
+ずれの符号は、**＋ = 実際より下に予想、− = 実際より上に予想**です。
+
+::: {.note .warn}
+**オラクルあり**: 枠の並び (張出の有無・各段の枠数) は実際の番付をそのまま使っています。この図は「枠が分かっているとき、誰をどこに置くか」の精度を見るものです。
+:::
+
+```{ojs}
+bashoList = explorer.basho.map(d => d.b).reverse()
+viewof sel = Inputs.select(bashoList, {label: "場所", format: bashoJa, value: bashoList[0]})
+viewof mdl = Inputs.radio(["lgbm", "linear"], {label: "予想モデル", format: m => modelJa[m], value: "lgbm"})
+viewof dv = Inputs.radio(["Makuuchi", "Juryo"], {label: "段", format: d => ({Makuuchi: "幕内", Juryo: "十両"})[d], value: "Makuuchi"})
+```
+
+```{ojs}
+bz = explorer.basho.find(d => d.b === sel)
+player = i => { const a = bz.p[i]; return {name: a[0], kanji: a[1], heya: a[2], t: a[3], w: a[4], l: a[5], ab: a[6], act: a[7], el: a[8], en: a[9]}; }
+inDiv = code => { const p = parseCode(code); return dv === "Makuuchi" ? ["Y", "O", "S", "K", "M"].includes(p.cls) : p.cls === "J"; }
+slots = bz.s.filter(s => inDiv(s[0])).map(s => ({slot: s[0], a: player(s[1]), p: player(mdl === "lgbm" ? s[2] : s[3])}))
+errOf = p => mdl === "lgbm" ? p.el : p.en
+levels = Array.from(new Set(slots.map(s => codeRank(s.slot))))
+bySlot = new Map(slots.map(s => [s.slot, s]))
+sideCode = (lv, side) => slots.find(s => codeRank(s.slot) === lv && parseCode(s.slot).side === side)
+fmtRec = p => p.t ? `前場所 ${codeJa(p.t)} ${p.w}-${p.l}${p.ab ? `-${p.ab}休` : ""}` : "前場所は番付外"
+nm = p => p.kanji || p.name
+subName = p => [p.kanji ? p.name : "", p.heya].filter(x => x).join(" ／ ")
+```
+
+```{ojs}
+//| echo: false
+tl = timeline.filter(d => String(d.basho) === sel && d.model === mdl && d.division === (dv === "Makuuchi" ? "Makuuchi" : "Juryo"))[0]
+cont = slots.filter(s => s.p.t)   // 前場所に載っていた力士の枠だけを評価
+exactN = cont.filter(s => errOf(s.p) === 0).length
+html`<p><b>${bashoJa(sel)} ${dv === "Makuuchi" ? "幕内" : "十両"}</b> — 予想がぴったりの枠: <b>${exactN} / ${cont.length}</b>
+(${d3.format(".0%")(exactN / Math.max(1, cont.length))})、±1枠以内: <b>${cont.filter(s => Math.abs(errOf(s.p)) <= 1).length} / ${cont.length}</b>。
+${tl ? `(この場所の${dv === "Makuuchi" ? "幕内" : "十両"}全体の完全一致率 ${d3.format(".1%")(tl.exact)}、平均のずれ ${tl.mae.toFixed(2)}枠。次場所に載る力士のうち、実際にその段に入った力士についての集計)` : ""}</p>`
+```
+
+```{ojs}
+actCell = s => s ? `<td><b>${nm(s.a)}</b><span class="sub">${subName(s.a)}</span><span class="sub">${fmtRec(s.a)}</span></td>` : `<td></td>`
+predCell = s => {
+  if (!s) return `<td></td>`;
+  const p = s.p, fixed = !p.t, e = errOf(p);
+  const cls = fixed ? "fx" : e === 0 ? "ex" : Math.abs(e) <= 1 ? "n1" : "ms";
+  const where = !fixed && e !== 0 ? `<span class="sub">実際: ${codeJa(p.act)}</span>` : "";
+  const tag = fixed ? `<span class="sub">枠は実際のまま (前場所は番付外)</span>` : `<span class="sub err">${e === 0 ? "ぴったり" : (e > 0 ? "＋" : "−") + Math.abs(e) + "枠"}</span>`;
+  return `<td class="${cls}"><b>${nm(p)}</b>${tag}${where}</td>`;
+}
+table = (cellFn, head) => `<table class="bz"><thead><tr><th></th><th>東</th><th>西</th></tr></thead><tbody>${levels.map(lv => `<tr><td class="rk">${lv}</td>${cellFn(sideCode(lv, "E"))}${cellFn(sideCode(lv, "W"))}</tr>`).join("")}</tbody></table>`
+html`<div class="banzuke-wrap">
+<div><h4>実際の番付</h4>${table(actCell)}</div>
+<div><h4>予想した番付 (${modelJa[mdl]})</h4>${table(predCell)}</div>
+</div>`
+```
+
+### 見方のヒント
+
+- 左の力士の下に出ている「前場所 …」は、**予想の材料になった前場所の地位と成績** (勝-負-休) です。
+- 右で色が付いている力士の「実際: …」は、その力士が実際に収まった位置です。**幕内の下位や十両に落ちた力士を、予想では幕内に残した**ようなずれが、赤系で現れます。
+- 横綱・大関は予測モデルでなくルール (前場所の勝ち星順) で並べているので、ほとんどがぴったりになります。関脇・小結・前頭の中位以降が最も難しい部分です。
+- 力士の名前は、その場所に使っていた名前です (漢字は幕内の星取表がある場所のみ。ない場合はローマ字)。
+
+次: [手法と限界](method.qmd)

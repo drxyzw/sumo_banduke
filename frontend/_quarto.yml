@@ -1,0 +1,40 @@
+project:
+  type: website
+  output-dir: _site
+
+lang: ja
+
+website:
+  title: "大相撲 番付予想モデル"
+  site-url: https://drxyzw.github.io/sumo_banduke/
+  repo-url: https://github.com/drxyzw/sumo_banduke
+  page-footer:
+    center: "データの権利は提供元 (sumo-api.com、sumo-hositori.com) に帰属します ／ [ソースコード](https://github.com/drxyzw/sumo_banduke)"
+  navbar:
+    left:
+      - href: index.qmd
+        text: 概要・精度の推移
+      - href: factors.qmd
+        text: 時代別の要因
+      - href: yokozuna-ozeki.qmd
+        text: 横綱・大関
+      - href: explorer.qmd
+        text: 番付エクスプローラー
+      - href: method.qmd
+        text: 手法と限界
+    right:
+      - icon: github
+        href: https://github.com/drxyzw/sumo_banduke
+        aria-label: GitHub
+
+format:
+  html:
+    theme:
+      light: flatly
+      dark: darkly
+    css: styles.css
+    toc: true
+    toc-title: 目次
+    code-fold: false
+    page-layout: full
+    fig-responsive: true

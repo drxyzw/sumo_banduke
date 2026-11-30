@@ -1,0 +1,143 @@
+---
+title: "時代別の要因"
+subtitle: "番付編成で何が効いているか — 勝ち越し1つあたりの昇降と、モデルが頼る特徴量の時代変化"
+execute:
+  echo: false
+---
+
+```{ojs}
+import {DECADES, decJa, featJa} from "./lib/common.js"
+slopes = FileAttachment("data/slopes.csv").csv({typed: true})
+importance = FileAttachment("data/importance.csv").csv({typed: true})
+REGIONS = [
+  ["Sanyaku (S/K)", "関脇・小結"], ["Maegashira 1-5", "前頭1〜5枚目"], ["Maegashira 6-10", "前頭6〜10枚目"], ["Maegashira 11+", "前頭11枚目〜"],
+  ["Juryo 1-7", "十両1〜7枚目"], ["Juryo 8+", "十両8枚目〜"], ["Makushita 1-15", "幕下1〜15枚目"], ["Makushita 16-40", "幕下16〜40枚目"],
+  ["Makushita 41+", "幕下41枚目〜"], ["Sandanme 1-30", "三段目1〜30枚目"], ["Sandanme 31-70", "三段目31〜70枚目"], ["Sandanme 71+", "三段目71枚目〜"],
+  ["Jonidan 1-50", "序二段1〜50枚目"], ["Jonidan 51-100", "序二段51〜100枚目"], ["Jonidan 101+", "序二段101枚目〜"], ["Jonokuchi", "序ノ口"]
+]
+regJa = Object.fromEntries(REGIONS)
+```
+
+::: {.note .warn}
+このページの数値は、**各年代のデータ全体にあてはめた記述的な分析 (in-sample)** です。「その時代に何が効いていたか」を見るもので、
+将来の予測精度を保証するものではありません (精度は [概要](index.qmd) のウォークフォワード評価を見てください)。
+また、次の傾きは「同じ段に留まった力士」だけの回帰なので、昇進・陥落が絡む上位ほど過小に出ることがあります。
+:::
+
+## 勝ち越し1つあたり、番付はどれだけ動くか
+
+力士の「勝ち越し幅 (勝ち数 − 負け数) が1つ増えたとき、次場所の番付が何枠 (= 半枚) 上がるか」を、位置帯ごとに年代別に最小二乗で求めました。
+値が大きいほど、成績の1勝が番付に強く反映されています。
+**幕下以下は取組が7番なので、1勝の重みが関取よりずっと大きく**なります (関取は15番)。
+
+```{ojs}
+decSlopes0 = slopes.filter(d => /s$/.test(d.window))
+mean0 = pre => d3.mean(decSlopes0.filter(d => pre.some(p => d.region.startsWith(p))), d => d.half_ranks_per_net_win)
+sekM = mean0(["Maegashira", "Juryo", "Sanyaku"])
+html`<p>各位置帯の平均で比べると、幕下は関取の約 ${(mean0(["Makushita"]) / sekM).toFixed(0)} 倍、三段目は約 ${(mean0(["Sandanme"]) / sekM).toFixed(0)} 倍、序二段は約 ${(mean0(["Jonidan"]) / sekM).toFixed(0)} 倍です。</p>`
+```
+
+```{ojs}
+decSlopes = slopes.filter(d => /s$/.test(d.window))
+vmax = d3.max(decSlopes, d => d.half_ranks_per_net_win)
+Plot.plot({
+  width: Math.min(width, 1000), height: 560, marginLeft: 120, marginTop: 30,
+  x: {domain: DECADES, tickFormat: decJa, label: null, axis: "top"},
+  y: {domain: REGIONS.map(r => regJa[r[0]]), label: null},
+  color: {scheme: "YlGnBu", type: "sqrt", domain: [0, vmax], legend: true, label: "半枚(枠)/勝ち越し1"},
+  marks: [
+    Plot.cell(decSlopes, {x: "window", y: d => regJa[d.region], fill: "half_ranks_per_net_win", tip: true,
+      title: d => `${regJa[d.region]} ${decJa(d.window)}\n勝ち越し1つあたり ${d.half_ranks_per_net_win.toFixed(2)} 枠 (±${(1.96 * d.se).toFixed(2)})\nn=${d3.format(",")(d.n)}`}),
+    Plot.text(decSlopes, {x: "window", y: d => regJa[d.region], text: d => d.half_ranks_per_net_win.toFixed(1),
+      fill: d => d.half_ranks_per_net_win > vmax * 0.55 ? "white" : "black", fontSize: 11})
+  ]
+})
+```
+
+### 位置帯を選んで5年ごとの推移を見る
+
+```{ojs}
+viewof selRegions = Inputs.checkbox(REGIONS.map(r => r[0]), {label: "位置帯", format: r => regJa[r], value: ["Maegashira 1-5", "Maegashira 6-10", "Juryo 1-7", "Makushita 16-40"]})
+```
+
+```{ojs}
+rollData = slopes.filter(d => /^\d{4}-\d{4}$/.test(d.window))
+  .map(d => ({...d, year: (+d.window.slice(0, 4) + +d.window.slice(5)) / 2, label: regJa[d.region]}))
+colors = d3.schemeTableau10
+charts = selRegions.map((r, i) => {
+  const data = rollData.filter(d => d.region === r);
+  return Plot.plot({
+    width: 360, height: 220, marginLeft: 45, title: regJa[r], style: {fontSize: "11px"},
+    x: {label: null, tickFormat: "d", ticks: 5}, y: {label: null, grid: true, zero: true},
+    marks: [
+      Plot.areaY(data, {x: "year", y1: d => d.half_ranks_per_net_win - 1.96 * d.se, y2: d => d.half_ranks_per_net_win + 1.96 * d.se, fill: colors[i % 10], fillOpacity: 0.18}),
+      Plot.line(data, {x: "year", y: "half_ranks_per_net_win", stroke: colors[i % 10], strokeWidth: 2}),
+      Plot.tip(data, Plot.pointerX({x: "year", y: "half_ranks_per_net_win", title: d => `${d.window}\n${d.half_ranks_per_net_win.toFixed(2)} 枠 (n=${d.n})`}))
+    ]
+  });
+})
+html`<p style="font-size:0.85rem;opacity:0.8">縦軸: 勝ち越し1つあたりの昇降 (枠)、横軸: 5年窓の中心の年、帯は95%の範囲。位置帯ごとに縦軸の幅が違います。</p>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem">${charts}</div>`
+```
+
+```{ojs}
+//| echo: false
+peak = (region) => {
+  const r = decSlopes.filter(d => d.region === region);
+  const hi = d3.greatest(r, d => d.half_ranks_per_net_win), lo = d3.least(r, d => d.half_ranks_per_net_win);
+  return {region, hi, lo};
+}
+peakRows = ["Maegashira 1-5", "Maegashira 6-10", "Maegashira 11+", "Juryo 1-7", "Juryo 8+", "Makushita 1-15", "Makushita 16-40", "Makushita 41+"].map(peak)
+li = p => `<li>${regJa[p.region]}: 最大 ${decJa(p.hi.window)} (${p.hi.half_ranks_per_net_win.toFixed(2)})、最小 ${decJa(p.lo.window)} (${p.lo.half_ranks_per_net_win.toFixed(2)})</li>`
+html`<div class="note"><b>読み取れること</b> (各位置帯のピークの年代はデータから計算しています)
+<ul>${peakRows.map(li).join("")}</ul>
+前頭 (特に中位) では<b>1980〜90年代に1勝の重みが最大</b>で、2020年代が最小です。十両はそれより早く、<b>1960〜70年代がピーク</b>で、その後は低下しています。
+幕下は 1980年代前後が最大です。これは「番付編成の運用 (一つの勝ち越しをどれだけ評価するか)」が時代で変わった可能性を示唆しますが、
+取組の組まれ方・定員・同時期の力士の層の変化など他の要因との区別は、このデータだけではできません。</div>`
+```
+
+## モデルが頼る特徴量は時代で変わるか
+
+十年ごとに、その年代の遷移だけで LightGBM を学習し (関脇・小結・前頭、十両、幕下、三段目の4グループ)、
+どの特徴量がどれだけ予測に寄与したか (ゲインの割合) を見ました。特徴量どうしが強く相関する (例: 勝ち星・勝ち越し幅・勝率、3種類の位置) ため、
+**どの特徴量に配分されるかは不安定**で、グループ全体として「成績」と「位置」のどちらが効いているか程度に読むのが安全です。
+
+```{ojs}
+viewof grp = Inputs.select(["SKM", "J", "Ms", "Sd"], {label: "グループ", format: g => ({SKM: "関脇・小結・前頭", J: "十両", Ms: "幕下", Sd: "三段目"})[g], value: "SKM"})
+```
+
+```{ojs}
+imp = importance.filter(d => d.group === grp)
+topFeats = d3.groupSort(imp, g => -d3.sum(g, d => d.gain_share), d => d.feature).slice(0, 10)
+impFull = topFeats.flatMap(f => DECADES.map(dec => {
+  const r = imp.find(d => d.feature === f && d.decade === dec);
+  return {feature: featJa(f), decade: dec, gain_share: r ? r.gain_share : 0, n: r ? r.n : null};
+}))
+Plot.plot({
+  width: Math.min(width, 900), height: 380, marginLeft: 150, marginTop: 30,
+  x: {domain: DECADES, tickFormat: decJa, label: null, axis: "top"},
+  y: {domain: topFeats.map(featJa), label: null},
+  color: {scheme: "Blues", type: "sqrt", domain: [0, 0.7], legend: true, label: "ゲインの割合"},
+  marks: [
+    Plot.cell(impFull, {x: "decade", y: "feature", fill: "gain_share", tip: true, title: d => `${d.feature} ${decJa(d.decade)}\nゲインの割合 ${(d.gain_share * 100).toFixed(1)}%`}),
+    Plot.text(impFull.filter(d => d.gain_share > 0), {x: "decade", y: "feature", text: d => (d.gain_share * 100).toFixed(0), fill: d => d.gain_share > 0.3 ? "white" : "black", fontSize: 11})
+  ]
+})
+```
+
+```{ojs}
+topByDec = DECADES.map(dec => {
+  const r = imp.filter(d => d.decade === dec);
+  return r.length ? `${decJa(dec)}: ${featJa(r[0].feature)} ${d3.format(".0%")(r[0].gain_share)}、${featJa(r[1].feature)} ${d3.format(".0%")(r[1].gain_share)}` : null;
+}).filter(x => x)
+posGain = dec => d3.sum(importance.filter(d => d.group === "Ms" && d.decade === dec && ["pos_a", "pos_b", "pos_c"].includes(d.feature)), d => d.gain_share)
+msPos = `幕下 (選択に関係なく) では、位置 (3種類の合計) の寄与が ${decJa("1960s")} の ${d3.format(".2f")(posGain("1960s"))} から ${decJa("2000s")} の ${d3.format(".2f")(posGain("2000s"))} まで増えています (${decJa("2020s")} は ${d3.format(".2f")(posGain("2020s"))})。ただし、これは記述的な結果で、因果を示すものではありません。`
+html`<div class="note"><b>各年代の上位2つの特徴量</b> (選択中のグループ)
+<ul>${topByDec.map(t => `<li>${t}</li>`).join("")}</ul>
+どのグループ・年代でも<b>今場所の勝ち星が最大</b>で、位置 (番付上の場所) と勝ち越し幅・勝率が続きます。
+休場日数、前場所の成績、優勝・三賞などは、上位に来ることはほとんどありません。
+${msPos}
+特徴量名に「(オラクル)」とあるものは次場所の情報を使う特徴量で、本番運用では使えません (これらを外した検証では、完全一致で1ポイント未満、±1枠で2ポイント程度の低下でした)。</div>`
+```
+
+次: [横綱・大関](yokozuna-ozeki.qmd)

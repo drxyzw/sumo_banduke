@@ -1,0 +1,137 @@
+---
+title: "横綱・大関"
+subtitle: "明文化された (または運用が安定した) ルールは、データでどこまで裏付けられるか"
+execute:
+  echo: false
+---
+
+```{ojs}
+import {DECADES, decJa, bashoJa} from "./lib/common.js"
+status = FileAttachment("data/status.json").json()
+pct = d3.format(".1%")
+```
+
+関脇以下の昇降と違い、**横綱・大関の扱いにはルールが運用されています** (横綱は降格しない、大関は角番、昇進の目安など)。
+このページでは、それらがデータでどの程度成り立っているか、予測モデルでは「ルール」と「分類器」のどちらが良いかを確かめます。
+次場所の番付を予想するときは、横綱・大関は予測モデルでなくルールで先に並べています ([手法と限界](method.qmd) 参照)。
+
+## 横綱どうし・大関どうしの序列は「前場所の勝ち星の多い順」か
+
+仮説: 前場所も次場所も同じ地位にいる力士 (2人以上) の次場所の序列は、**前場所の勝ち星が多い順、同数なら前場所の位置が上の順**で決まる。
+(規則A)。同数のときに優勝者を上にする規則B も試しました。
+
+```{ojs}
+oh = status.order_hypothesis
+ohRows = ["Yokozuna", "Ozeki"].flatMap(g => ["A", "B"].flatMap(v => oh[`${g}_${v}`].by_decade.map(d => ({group: g === "Yokozuna" ? "横綱" : "大関", rule: v === "A" ? "規則A (勝ち星→前場所の位置)" : "規則B (勝ち星→優勝→前場所の位置)", ...d}))))
+Plot.plot({
+  width: Math.min(width, 1000), height: 360, marginLeft: 50,
+  x: {label: null, tickFormat: decJa, domain: ["1950s", ...DECADES]}, fx: {label: null},
+  y: {label: "序列が完全に一致した場所の割合", domain: [0.8, 1.005], tickFormat: "%", grid: true},
+  color: {domain: ["規則A (勝ち星→前場所の位置)", "規則B (勝ち星→優勝→前場所の位置)"], range: ["#0072B2", "#E69F00"], legend: true},
+  marks: [
+    Plot.line(ohRows, {fx: "group", x: "decade", y: "exact_order_rate", stroke: "rule", strokeWidth: 2}),
+    Plot.dot(ohRows, {fx: "group", x: "decade", y: "exact_order_rate", fill: "rule", r: 4, tip: true,
+      title: d => `${d.group} ${decJa(d.decade)} ${d.rule}\n完全一致 ${pct(d.exact_order_rate)} (${d.basho}場所)\nペア一致 ${pct(d.pair_concordance)}`})
+  ]
+})
+```
+
+```{ojs}
+ov = (g, v) => oh[`${g}_${v}`].overall
+html`<div class="note"><b>結果</b>: 横綱 ${ov("Yokozuna", "A").basho}場所のうち ${pct(ov("Yokozuna", "A").exact_order_rate)}、大関 ${ov("Ozeki", "A").basho}場所のうち ${pct(ov("Ozeki", "A").exact_order_rate)} で、規則Aの序列が実際と完全に一致しました。
+1960〜90年代はほぼ100%で、例外は2000年代以降に集中します。同点のときに優勝者を上にする規則Bは、2000年代以降の同点は直しますが、それ以前の同点では外れるため全体では規則Aより低く
+(横綱 ${pct(ov("Yokozuna", "B").exact_order_rate)})、<b>同点時の扱いにも時代差がある</b>ことが分かります。
+(昇進したばかりの力士の位置は、この検定の対象外です。)</div>`
+```
+
+### 規則Aが外れた場所
+
+```{ojs}
+exc = status.order_exceptions.filter(e => e.rule === "A")
+html`<table class="tbl"><thead><tr><th>場所</th><th>地位</th><th>前場所の勝ち星</th><th>規則Aの予想順</th><th>実際の順</th></tr></thead><tbody>
+${exc.map(e => `<tr><td style="white-space:nowrap">${bashoJa(e.basho)}</td><td style="white-space:nowrap">${e.group === "Yokozuna" ? "横綱" : "大関"}</td><td>${Object.entries(e.wins).map(([k, v]) => `${k} ${v}`).join("、")}</td><td>${e.pred.join(" → ")}</td><td>${e.actual.join(" → ")}</td></tr>`).join("")}
+</tbody></table>`
+```
+
+横綱の例外は、14勝同士の同点で優勝者が上になったもの (2001年3月、2009年3月・11月) と、3人とも0勝だった2019年1月 (全員0勝。稀勢の里は0勝5敗10休) です。
+
+## 大関の角番ルール
+
+大関は、**2場所連続で負け越す (または全休する) と関脇に陥落**します (1969年7月場所から。1場所目の負け越しで「角番」となる)。
+ルールをそのまま当てはめた「陥落するか」の判定を、実際の次場所の地位と照らしました (継続した大関の行。公傷制度の期間は大関の全休を負け越しに数えない近似)。
+
+```{ojs}
+kb = status.kadoban
+kbAll = kb.find(d => d.decade === "all")
+html`<div class="cards">
+<div class="card-stat"><div class="v">${kbAll.tp}</div><div class="l">陥落を当てた (TP)</div></div>
+<div class="card-stat"><div class="v">${kbAll.fp}</div><div class="l">外れて陥落しなかった (FP)</div></div>
+<div class="card-stat"><div class="v">${kbAll.fn}</div><div class="l">見逃した陥落 (FN)</div></div>
+<div class="card-stat"><div class="v">${pct(kbAll.tp / (kbAll.tp + kbAll.fp))} / ${pct(kbAll.tp / (kbAll.tp + kbAll.fn))}</div><div class="l">適合率 / 再現率</div></div>
+</div>`
+```
+
+```{ojs}
+html`<table class="tbl"><thead><tr><th>年代</th><th>大関の行</th><th>TP</th><th>FP</th><th>FN</th></tr></thead><tbody>
+${kb.filter(d => d.decade !== "all").map(d => `<tr><td>${decJa(d.decade)}</td><td>${d.tp + d.fp + d.fn + d.tn}</td><td>${d.tp}</td><td>${d.fp}</td><td>${d.fn}</td></tr>`).join("")}
+<tr><td><b>全期間</b></td><td>${kbAll.tp + kbAll.fp + kbAll.fn + kbAll.tn}</td><td>${kbAll.tp}</td><td>${kbAll.fp}</td><td>${kbAll.fn}</td></tr></tbody></table>`
+```
+
+見逃し (FN) の2件は 1950〜60年代 (制度ができる前) の陥落で、もう1件は2000年代です。**横綱は降格しません** (${status.yokozuna_stays.n} 件のうち例外なし)。
+
+## 昇進: 目安のルール vs 機械学習の分類器
+
+昇進は明文化された基準がなく、運用も時代で変わります。ここでは次の2つを比べました (1965年以降)。
+
+- **ルール**: 大関昇進 = 「三役3場所で合計33勝以上、かつ今場所10勝以上」、または**特例復帰**。横綱昇進 = 「大関で2場所連続優勝 (または前場所13勝以上で優勝)、かつ今場所13勝以上」。
+- **分類器**: LightGBM で昇進するかを判定 (候補は大関昇進なら勝ち越した三役〜前頭、横綱昇進なら大関)。ウォークフォワードで学習。
+
+```{ojs}
+pr = status.promotion
+prRows = [["promotion_to_O", "大関昇進"], ["promotion_to_Y", "横綱昇進"]].flatMap(([k, ja]) => {
+  const o = pr[k];
+  return [["rule", "ルール"], ["classifier", "分類器"]].flatMap(([m, mj]) => [
+    {target: ja, method: mj, metric: "適合率", value: o[m].precision, ...o[m]},
+    {target: ja, method: mj, metric: "再現率", value: o[m].recall, ...o[m]}]);
+})
+Plot.plot({
+  width: Math.min(width, 900), height: 340, marginLeft: 50, marginBottom: 40,
+  fx: {label: null}, x: {axis: null}, y: {domain: [0, 1.05], tickFormat: "%", grid: true, label: null},
+  color: {domain: ["ルール", "分類器"], range: ["#4c78a8", "#f58518"], legend: true},
+  marks: [
+    Plot.barY(prRows, {fx: d => `${d.target}・${d.metric}`, x: "method", y: "value", fill: "method", tip: true, insetLeft: 2, insetRight: 2,
+      title: d => `${d.target} ${d.method} ${d.metric} ${pct(d.value)}\nTP ${d.tp} / FP ${d.fp} / FN ${d.fn}`}),
+    Plot.text(prRows, {fx: d => `${d.target}・${d.metric}`, x: "method", y: "value", text: d => pct(d.value), dy: -6, fontSize: 11}),
+    Plot.ruleY([0])]
+})
+```
+
+```{ojs}
+html`<table class="tbl"><thead><tr><th>対象</th><th>実際の昇進</th><th>ルール (TP/FP/FN)</th><th>分類器 (TP/FP/FN)</th></tr></thead><tbody>
+${[["promotion_to_O", "大関昇進"], ["promotion_to_Y", "横綱昇進"]].map(([k, ja]) => `<tr><td>${ja}</td><td>${pr[k].actual_promotions}</td><td>${pr[k].rule.tp}/${pr[k].rule.fp}/${pr[k].rule.fn}</td><td>${pr[k].classifier.tp}/${pr[k].classifier.fp}/${pr[k].classifier.fn}</td></tr>`).join("")}
+</tbody></table>`
+```
+
+```{ojs}
+html`<div class="note"><b>読み取れること</b>: 大関昇進は、ルールは適合率が高く (${pct(pr.promotion_to_O.rule.precision)}) 再現率が低め (${pct(pr.promotion_to_O.rule.recall)}) ですが、
+分類器は再現率が高く (${pct(pr.promotion_to_O.classifier.recall)}) 適合率はやや下がります (${pct(pr.promotion_to_O.classifier.precision)})。<b>基準を満たさなくても昇進したケース</b> (協会の裁量) を分類器は一部拾えます。
+横綱昇進は件数が少なく (${pr.promotion_to_Y.actual_promotions}件)、ルールのほうが分類器より安定して当たります。
+番付の予想では、これらの昇進の判定を、横綱群・大関群に入れる力士を決めるために使っています。</div>`
+```
+
+## 特例復帰: 陥落した大関は10勝で戻れる
+
+大関から関脇に陥落した力士が、**陥落の翌場所に10勝以上すると大関に復帰**できます (1969年7月場所以降)。
+下の表は、大関から関脇に陥落した翌場所の全ケースです。ルールが成り立つのは「10勝以上」の行で、データでは**8件すべてが実際に復帰**しています。
+
+```{ojs}
+sr = status.special_return
+html`<table class="tbl"><thead><tr><th>場所 (関脇で迎えた場所)</th><th>力士</th><th>勝ち星</th><th>10勝以上</th><th>次場所に大関復帰</th></tr></thead><tbody>
+${sr.map(d => `<tr style="${d.rule_fires ? "font-weight:600" : "opacity:0.7"}"><td>${bashoJa(d.basho)}</td><td>${d.name}</td><td>${d.wins}</td><td>${d.rule_fires ? "○" : "−"}</td><td>${d.returned ? "復帰" : "−"}</td></tr>`).join("")}
+</tbody></table>
+<p>${d3.sum(sr, d => d.rule_fires)} 件がルールに該当し、うち ${d3.sum(sr, d => d.rule_fires && d.returned)} 件が復帰。該当しなかった ${sr.length - d3.sum(sr, d => d.rule_fires)} 件の復帰は ${d3.sum(sr, d => !d.rule_fires && d.returned)} 件です。</p>`
+```
+
+この特例復帰を入れると、大関昇進のルールの再現率は 0.58 から 0.69 に上がりました (適合率はほぼ変わらず)。
+
+次: [番付エクスプローラー](explorer.qmd)
