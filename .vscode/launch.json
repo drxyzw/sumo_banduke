@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Dashboard: preview (Quarto)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "quarto preview frontend --port 4321",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "Dashboard: render only",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "quarto render frontend",
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}
