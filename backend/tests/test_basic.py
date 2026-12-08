@@ -217,6 +217,52 @@ class HositoriTest(unittest.TestCase):
         self.assertEqual(normalize_heya_names(Counter({"三保関": 3}))["三保関"], KNOWN_HEYA_ALIASES["三保関"])
 
 
+class ShikonaJpTest(unittest.TestCase):
+    """add_shikona_jp: 星取表からの対応づけ (幕内・十両)、別場所・マスタによる補完、ローマ字のままの行。"""
+
+    def test_match_and_fallbacks(self):
+        import gzip
+        from prepare_data.enrich import SCHEMA_EXTRA, _jp_shikona_from_master, add_shikona_jp
+        self.assertEqual(_jp_shikona_from_master("照ノ富士　春雄"), "照ノ富士")
+        self.assertEqual(_jp_shikona_from_master("川副(かわぞえ)"), "川副")
+        self.assertIsNone(_jp_shikona_from_master(None))
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp)
+            d = raw / "hositori"
+            d.mkdir()
+            (d / "era__R0.html.gz").write_bytes(gzip.compress("<a href='R0/R7-7.html'>x</a>".encode("cp932")))
+            (d / "R0__R7-7.html.gz").write_bytes(gzip.compress(HOSITORI_HTML.encode("cp932")))
+            con = sqlite3.connect(":memory:")
+            con.executescript("""
+            CREATE TABLE basho (basho_id, has_data);
+            CREATE TABLE banzuke (basho_id, rikishi_id, division, rank_name, rank_number, side, banzuke_order, wins, losses, shikona_en_at_basho);
+            CREATE TABLE bout (basho_id, day, rikishi_id, result, is_playoff);
+            CREATE TABLE rikishi (rikishi_id, shikona_jp, shikona_en);
+            """ + SCHEMA_EXTRA)
+            con.executemany("INSERT INTO basho VALUES (?,1)", [("202505",), ("202507",), ("202509",)])
+            rows = [  # 202507: ページと対応する行 (勝敗がページの星取と一致)
+                ("202507", 1, "Makuuchi", "Yokozuna", 1, "East", 1, 1, 4, "Hoshoryu"),
+                ("202507", 2, "Makuuchi", "Maegashira", 1, "East", 2, 11, 4, "Aonishiki"),
+                ("202507", 3, "Makuuchi", "Maegashira", 1, "West", 3, 8, 7, "Kotozakura"),
+                ("202507", 4, "Juryo", "Juryo", 1, "East", 4, 8, 7, "Nishikigi"),
+                # 同じ力士の別場所: ローマ字が同じ -> 'neighbour'、違う -> マスタ、マスタも合わない -> 'romaji'
+                ("202509", 4, "Makuuchi", "Maegashira", 5, "East", 1, 8, 7, "Nishikigi"),
+                ("202505", 4, "Juryo", "Juryo", 2, "East", 1, 8, 7, "Nishikigi"),
+                ("202509", 5, "Juryo", "Juryo", 3, "East", 2, 8, 7, "Newname"),
+                ("202509", 6, "Juryo", "Juryo", 4, "East", 3, 8, 7, "Unknown")]
+            con.executemany("INSERT INTO banzuke VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+            con.executemany("INSERT INTO rikishi VALUES (?,?,?)", [(5, "新名　太郎", "Newname Taro"), (6, "不明", "Different Name")])
+            add_shikona_jp(con, raw, log=lambda *_: None)
+            got = {(b, r): (sj, src) for b, r, sj, src in con.execute("SELECT basho_id, rikishi_id, shikona_jp, source FROM rikishi_basho_shikona")}
+            self.assertEqual(got[("202507", 1)], ("豊昇龍", "hositori"))
+            self.assertEqual(got[("202507", 3)], ("琴櫻", "hositori"))
+            self.assertEqual(got[("202507", 4)], ("錦木", "hositori"))        # 十両もシコ名が付く
+            self.assertEqual(got[("202509", 4)], ("錦木", "neighbour"))
+            self.assertEqual(got[("202505", 4)], ("錦木", "neighbour"))
+            self.assertEqual(got[("202509", 5)], ("新名", "master"))
+            self.assertEqual(got[("202509", 6)], (None, "romaji"))
+
+
 class CorrectionsAndAbsencesTest(unittest.TestCase):
     def _con(self):
         con = sqlite3.connect(":memory:")

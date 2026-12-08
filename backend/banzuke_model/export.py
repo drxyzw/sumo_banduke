@@ -13,7 +13,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from prepare_data.enrich import _jp_shikona_from_master
+
 from .evaluate import assess, summarize
+from .kana import romaji_to_katakana
 from .metrics import DIV_IDX, decade_of, kappa_unweighted, movement_categories, weighted_kappa_tables
 from .status import rule_ozeki_demoted, rule_promote_ozeki, rule_promote_yokozuna
 
@@ -103,10 +106,25 @@ def explorer(res: pd.DataFrame, tr: pd.DataFrame, st: pd.DataFrame, db: Path, us
     """
     if use_hositori:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        heya = pd.read_sql("SELECT basho_id, rikishi_id, heya_norm AS heya, shikona_jp AS kj FROM rikishi_basho_heya", con)
+        # 漢字シコ名 (幕内・十両の番付行。星取表 → 別場所 → マスタ の順に補完済み) と、幕内の部屋
+        heya = pd.read_sql("SELECT s.basho_id, s.rikishi_id, h.heya_norm AS heya, s.shikona_jp AS kj FROM rikishi_basho_shikona s "
+                           "LEFT JOIN rikishi_basho_heya h USING (basho_id, rikishi_id)", con)
+        alln = pd.read_sql("SELECT basho_id, rikishi_id, shikona_en_at_basho AS en FROM banzuke", con)
+        master_jp = {r: _jp_shikona_from_master(sj) for r, sj in con.execute("SELECT rikishi_id, shikona_jp FROM rikishi")}
         con.close()
+        bidx = {b: i for i, b in enumerate(sorted(alln.basho_id.unique()))}
+        kj_list: dict[int, list] = {}
+        for r in heya.dropna(subset=["kj"]).itertuples():
+            kj_list.setdefault(r.rikishi_id, []).append((bidx[r.basho_id], r.kj))
+        # 幕下以下に落ちた力士など、その場所に漢字が無い者は、同じ力士でローマ字が同じ別場所の漢字を使う
+        kj_by = {}
+        j = heya.dropna(subset=["kj"]).merge(alln, on=["basho_id", "rikishi_id"])
+        for r in j.itertuples():
+            kj_by.setdefault((r.rikishi_id, str(r.en).rstrip("#").strip().lower()), r.kj)
+        en_by = {(r.basho_id, r.rikishi_id): str(r.en).rstrip("#").strip().lower() for r in alln.itertuples()}
     else:
         heya = pd.DataFrame(columns=["basho_id", "rikishi_id", "heya", "kj"])
+        kj_by, en_by, master_jp, kj_list, bidx = {}, {}, {}, {}, {}
     heya = heya.set_index(["basho_id", "rikishi_id"])
     st_i = st.set_index(["basho_id", "rikishi_id"])
     tr_i = tr.set_index(["n_basho_id", "rikishi_id"])
@@ -125,6 +143,17 @@ def explorer(res: pd.DataFrame, tr: pd.DataFrame, st: pd.DataFrame, db: Path, us
             t = tr_i.loc[(tb, rid)] if (tb, rid) in tr_i.index else None
             name = row_tb["shikona_en_at_basho"] if row_tb is not None else (t["shikona_en_at_basho"] if t is not None else "?")
             hh = heya.loc[(tb, rid)] if (tb, rid) in heya.index else None
+            kanji = hh["kj"] if hh is not None and isinstance(hh["kj"], str) else kj_by.get((rid, en_by.get((tb, rid))), "")
+            kj_src = 0
+            if not kanji and use_hositori:
+                # 漢字が無い場合の補完 (順に): 同じ力士の最も近い場所の漢字 (ローマ字が違えば旗 1)、マスタの漢字 (旗 2)、カタカナ (旗 3: 近似)
+                near = sorted(kj_list.get(rid, []), key=lambda x: abs(x[0] - bidx.get(tb, 0)))
+                if near:
+                    kanji, kj_src = near[0][1], 1
+                elif master_jp.get(rid):
+                    kanji, kj_src = master_jp[rid], 2
+                else:
+                    kanji, kj_src = romaji_to_katakana(name), 3
             er = {}
             for m in ("lgbm", "linear"):
                 g = by_model.get(m)
@@ -135,10 +164,10 @@ def explorer(res: pd.DataFrame, tr: pd.DataFrame, st: pd.DataFrame, db: Path, us
                     er[m] = 0
             tcode = _code(t["rank_name"], t["rank_number"], t["side"]) if t is not None else None
             acode = _code(row_tb["rank_name"], row_tb["rank_number"], row_tb["side"]) if row_tb is not None else None
-            plist.append([name, hh["kj"] if hh is not None and isinstance(hh["kj"], str) else "",
+            plist.append([name, kanji,
                           hh["heya"] if hh is not None and isinstance(hh["heya"], str) else "", tcode,
                           int(t["wins"]) if t is not None else None, int(t["losses"]) if t is not None else None,
-                          int(t["absences"]) if t is not None else None, acode, er["lgbm"], er["linear"]])
+                          int(t["absences"]) if t is not None else None, acode, er["lgbm"], er["linear"], kj_src])
             players[rid] = len(plist) - 1
             return players[rid]
 
@@ -154,14 +183,25 @@ def explorer(res: pd.DataFrame, tr: pd.DataFrame, st: pd.DataFrame, db: Path, us
                     row.append(pid(a))          # t に載っていなかった力士の枠 (オラクルで固定)
             srows.append(row)
         out.append({"b": tb, "p": plist, "s": srows})
-    return {"fields_player": ["name", "kanji", "heya", "t_rank", "t_w", "t_l", "t_a", "act_rank", "err_lgbm", "err_linear"],
+    return {"fields_player": ["name", "kanji", "heya", "t_rank", "t_w", "t_l", "t_a", "act_rank", "err_lgbm", "err_linear", "kanji_src"],
             "fields_slot": ["slot", "actual", "pred_lgbm", "pred_linear"], "basho": out}
 
 
-def status_payload(tr: pd.DataFrame, st: pd.DataFrame, model_dir: Path) -> dict:
+def kanji_names(db: Path) -> dict[tuple[str, int], str]:
+    """(場所, 力士) → 漢字シコ名 (幕内・十両の番付行。表 rikishi_basho_shikona)。"""
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    rows = con.execute("SELECT basho_id, rikishi_id, shikona_jp FROM rikishi_basho_shikona WHERE shikona_jp IS NOT NULL").fetchall()
+    con.close()
+    return {(b, int(r)): k for b, r, k in rows}
+
+
+def status_payload(tr: pd.DataFrame, st: pd.DataFrame, model_dir: Path, kanji: dict | None = None) -> dict:
+    """横綱・大関ページ用。kanji があれば力士名を漢字にする (無い行はローマ字のまま)。"""
     hyp = json.loads((model_dir / "order_hypothesis.json").read_text())
     sev = json.loads((model_dir / "status_eval.json").read_text())
     names = st.set_index(["basho_id", "rikishi_id"])["shikona_en_at_basho"].to_dict()
+    if kanji:
+        names = {k: kanji.get(k, v) for k, v in names.items()}
 
     def nm(b, r):
         return names.get((b, int(r)), str(r))
@@ -213,7 +253,7 @@ def export_dashboard(out: Path, model_dir: Path, db: Path, log=print, use_hosito
     sl.to_csv(out / "slopes.csv", index=False)
     imp = pd.DataFrame(json.loads((model_dir / "era_importance.json").read_text()))
     imp.to_csv(out / "importance.csv", index=False)
-    (out / "status.json").write_text(json.dumps(status_payload(tr, st, model_dir), ensure_ascii=False, separators=(",", ":")))
+    (out / "status.json").write_text(json.dumps(status_payload(tr, st, model_dir, kanji_names(db) if use_hositori else None), ensure_ascii=False, separators=(",", ":")))
     (out / "explorer.json").write_text(json.dumps(expl, ensure_ascii=False, separators=(",", ":")))
     counts = json.loads((model_dir / "dataset_counts.json").read_text())
     meta = {"generated_from": "backend/data/model (評価結果)", "transitions": int(len(tr)),

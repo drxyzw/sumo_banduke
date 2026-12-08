@@ -26,6 +26,12 @@ CREATE TABLE rikishi_basho_heya (
     source TEXT NOT NULL,
     PRIMARY KEY (basho_id, rikishi_id)
 );
+CREATE TABLE rikishi_basho_shikona (
+    basho_id TEXT NOT NULL, rikishi_id INTEGER NOT NULL, division TEXT NOT NULL,   -- 幕内・十両の番付行のみ
+    shikona_jp TEXT,               -- その場所の漢字シコ名 (出所が 'romaji' のときは NULL)
+    source TEXT NOT NULL,          -- hositori: 星取表 / neighbour: 同じ力士の別場所 (ローマ字が同じ) / master: 力士マスタ / romaji: 漢字なし
+    PRIMARY KEY (basho_id, rikishi_id)
+);
 CREATE TABLE heya_change (
     rikishi_id INTEGER NOT NULL, from_basho TEXT NOT NULL, to_basho TEXT NOT NULL,
     from_heya TEXT NOT NULL, to_heya TEXT NOT NULL
@@ -262,3 +268,137 @@ def add_heya(con: sqlite3.Connection, raw: Path, log=print) -> None:
         prev[rid] = (b, h)
     log(f"heya: {len(found)} rows stored; stats={dict(stats)}; rejected/notes={dict(fail_reasons)}; "
         f"distinct raw={len(counts)} norm={len(set(norm.values()))}; changes={changes}")
+
+
+def _jp_shikona_from_master(sj: str | None) -> str | None:
+    """マスタの 'shikona_jp' ('照ノ富士　春雄'、'川副(かわぞえ)') から、シコ名の部分だけを取り出す。"""
+    if not sj or not isinstance(sj, str):
+        return None
+    name = re.split(r"[\u3000 ]", sj.strip())[0]
+    name = re.sub(r"[（(].*?[）)]", "", name).strip()
+    return name or None
+
+
+def _romaji_key(x: str | None) -> str:
+    return (x or "").rstrip("#").strip().lower()
+
+
+def add_shikona_jp(con: sqlite3.Connection, raw: Path, log=print) -> None:
+    """幕内・十両の番付行に漢字シコ名を付ける (表 rikishi_basho_shikona)。
+
+    1. 星取表 (sumo-hositori) の幕内・十両の行。東西別に、幕内は (階級名, 枚数)、十両は (十両, 枚数) で番付と対応づけ、
+       星取の勝敗が API 集計 (補正後) か bout と一致した行だけ採用 (部屋の取り込みと同じ検証)。
+       十両の星取表には部屋の列が無いので、十両はシコ名だけ。
+    2. 名前の整合性ガード: 同じ力士の前後の場所でローマ字シコ名が同じなのに漢字が全て違う行は、対応づけの誤りとみて捨てる。
+    3. 残りの行の補完 (順に): (a) 同じ力士の別場所の星取表の漢字 (ローマ字が同じ場所のうち最も近いもの)、
+       (b) 力士マスタの漢字 (マスタのローマ字が、その場所のローマ字シコ名で始まる場合だけ)、(c) ローマ字のまま。
+    """
+    import gzip
+
+    from .hositori import INDEXES, parse_basho, parse_index
+    d = raw / "hositori"
+    if not d.exists():
+        log("hositori cache not found: rikishi_basho_shikona is empty")
+        return
+    idx: dict[str, str] = {}
+    for rel in INDEXES:
+        p = d / (rel.replace("/", "__") + ".gz")
+        if p.exists():
+            idx.update(parse_index(gzip.decompress(p.read_bytes()).decode("cp932", "replace")))
+    stats = Counter()
+    found: dict[tuple, tuple] = {}   # (basho, rid) -> (division, shikona_jp)
+    bashos = [b for (b,) in con.execute("SELECT basho_id FROM basho WHERE has_data=1 ORDER BY 1")]
+    for b in bashos:
+        rel = idx.get(b)
+        p = d / (rel.replace("/", "__") + ".gz") if rel else None
+        if p is None or not p.exists():
+            stats["basho_page_missing"] += 1
+            continue
+        rows = parse_basho(gzip.decompress(p.read_bytes()).decode("cp932", "replace"))
+        for division in ("Makuuchi", "Juryo"):
+            for side in ("East", "West"):
+                hr = [r for r in rows if r.division == division and r.side == side]
+                br = con.execute("SELECT rikishi_id, rank_name, rank_number, wins, losses FROM banzuke WHERE basho_id=? AND "
+                                 "division=? AND side=? ORDER BY banzuke_order", (b, division, side)).fetchall()
+                ours: dict[tuple, list] = defaultdict(list)
+                seen: Counter = Counter()
+                for rid, rn, num, w, l in br:
+                    seen[rn] += 1
+                    ours[(rn, num if num is not None else seen[rn])].append((rid, w, l))
+                hkeys = Counter((r.rank_name, r.rank_number if r.rank_number is not None else r.ordinal) for r in hr)
+                positional = len(hr) == len(br)   # 同じ側の行数が同じなら、張出などで枚数が重複・欠落していても並び順で対応づけられる
+                ok_rows, n_side = [], 0
+                for i, r in enumerate(hr):
+                    key = (r.rank_name, r.rank_number if r.rank_number is not None else r.ordinal)
+                    n_side += 1
+                    stats[f"{division}_page_rows"] += 1
+                    cands = ours.get(key, []) if hkeys[key] == 1 else []
+                    if len(cands) != 1 and positional:
+                        cands = [(br[i][0], br[i][3], br[i][4])]
+                        stats[f"{division}_matched_by_order"] += 1
+                    if len(cands) != 1:
+                        stats[f"{division}_position_not_unique_or_missing"] += 1
+                        continue
+                    rid, w, l = cands[0]
+                    bo = con.execute("SELECT SUM(result='win'), SUM(result='loss'), COUNT(*) FROM bout WHERE basho_id=? AND rikishi_id=? "
+                                     "AND is_playoff=0 AND result IN ('win','loss')", (b, rid)).fetchone()
+                    hw = sum(r.marks.count(c) for c in MARK_WIN)
+                    hl = sum(r.marks.count(c) for c in MARK_LOSS)
+                    if (hw, hl) == (w, l) or (bo[2] and (hw, hl) == (bo[0], bo[1])) or (r.wins, r.losses) == (w, l):
+                        ok_rows.append((rid, r.shikona_jp))
+                    else:
+                        stats[f"{division}_wl_mismatch"] += 1
+                if n_side and len(ok_rows) / n_side < 0.8:
+                    stats[f"{division}_side_rejected"] += 1
+                    continue
+                for rid, sj in ok_rows:
+                    if sj:
+                        found[(b, rid)] = (division, sj)
+    # 番付行 (幕内・十両) と、同じ力士の前後の場所
+    bz = pd_rows = con.execute("SELECT basho_id, rikishi_id, division, shikona_en_at_basho FROM banzuke WHERE division IN ('Makuuchi','Juryo') "
+                               "ORDER BY rikishi_id, basho_id").fetchall()
+    allrows = con.execute("SELECT basho_id, rikishi_id, shikona_en_at_basho FROM banzuke ORDER BY rikishi_id, basho_id").fetchall()
+    romaji = {(b, r): _romaji_key(n) for b, r, n in allrows}
+    by_rid: dict[int, list[str]] = defaultdict(list)
+    for b, r, _ in allrows:
+        by_rid[r].append(b)
+    # 名前の整合性ガード
+    dropped = 0
+    dropped_list = []
+    for (b, rid), (div, sj) in list(found.items()):
+        same = [(bb, found[(bb, rid)][1]) for bb in by_rid[rid] if bb != b and (bb, rid) in found and romaji[(bb, rid)] == romaji[(b, rid)]]
+        if same and all(x != sj for _, x in same) and len({x for _, x in same}) == 1 and len(same) >= 2:
+            del found[(b, rid)]
+            dropped += 1
+            dropped_list.append((b, rid, sj))
+    stats["dropped_by_name_guard"] = dropped
+    master = {r: _jp_shikona_from_master(sj) for r, sj in con.execute("SELECT rikishi_id, shikona_jp FROM rikishi")}
+    master_en = dict(con.execute("SELECT rikishi_id, shikona_en FROM rikishi"))
+    out = []
+    for b, rid, div, en in bz:
+        k = (b, rid)
+        if k in found:
+            out.append((b, rid, div, found[k][1], "hositori"))
+            stats["source_hositori"] += 1
+            continue
+        rk = romaji[k]
+        cand = [bb for bb in by_rid[rid] if bb != b and (bb, rid) in found and romaji[(bb, rid)] == rk]
+        if cand:
+            pos = {bb: i for i, bb in enumerate(by_rid[rid])}
+            near = min(cand, key=lambda bb: abs(pos[bb] - pos[b]))
+            out.append((b, rid, div, found[(near, rid)][1], "neighbour"))
+            stats["source_neighbour"] += 1
+            continue
+        me, mj = master_en.get(rid), master.get(rid)
+        if mj and me and (_romaji_key(me) == rk or _romaji_key(me).startswith(rk + " ")):
+            out.append((b, rid, div, mj, "master"))
+            stats["source_master"] += 1
+            continue
+        out.append((b, rid, div, None, "romaji"))
+        stats["source_romaji"] += 1
+    con.executemany("INSERT INTO rikishi_basho_shikona VALUES (?,?,?,?,?)", out)
+    tot = Counter(d for _, _, d, _, _ in out)
+    kj = Counter(d for _, _, d, s_, _ in out if s_ is not None)
+    if dropped_list:
+        log(f"shikona_jp name-guard dropped: {dropped_list}")
+    log(f"shikona_jp: {dict(stats)}; kanji coverage Makuuchi {kj['Makuuchi']}/{tot['Makuuchi']}, Juryo {kj['Juryo']}/{tot['Juryo']}")
