@@ -39,7 +39,7 @@ bySlot = new Map(slots.map(s => [s.slot, s]))
 sideCode = (lv, side) => slots.find(s => codeRank(s.slot) === lv && parseCode(s.slot).side === side)
 fmtRec = p => p.t ? `前場所 ${codeJa(p.t)} ${p.w}-${p.l}${p.ab ? `-${p.ab}休` : ""}` : "前場所は番付外"
 nm = p => p.kanji || p.name
-subName = p => [p.kanji ? p.name : "", p.heya].filter(x => x).join(" ／ ")
+subName = p => p.heya || ""
 ```
 
 ```{ojs}
@@ -53,14 +53,14 @@ ${tl ? `(この場所の${dv === "Makuuchi" ? "幕内" : "十両"}全体の完�
 ```
 
 ```{ojs}
-actCell = s => s ? `<td><b>${nm(s.a)}</b><span class="sub">${subName(s.a)}</span><span class="sub">${fmtRec(s.a)}</span></td>` : `<td></td>`
+actCell = s => s ? `<td><b title="${s.a.name}">${nm(s.a)}</b>${subName(s.a) ? `<span class="sub">${subName(s.a)}</span>` : ""}<span class="sub">${fmtRec(s.a)}</span></td>` : `<td></td>`
 predCell = s => {
   if (!s) return `<td></td>`;
   const p = s.p, fixed = !p.t, e = errOf(p);
   const cls = fixed ? "fx" : e === 0 ? "ex" : Math.abs(e) <= 1 ? "n1" : "ms";
   const where = !fixed && e !== 0 ? `<span class="sub">実際: ${codeJa(p.act)}</span>` : "";
   const tag = fixed ? `<span class="sub">枠は実際のまま (前場所は番付外)</span>` : `<span class="sub err">${e === 0 ? "ぴったり" : (e > 0 ? "＋" : "−") + Math.abs(e) + "枠"}</span>`;
-  return `<td class="${cls}"><b>${nm(p)}</b>${tag}${where}</td>`;
+  return `<td class="${cls}"><b title="${p.name}">${nm(p)}</b>${tag}${where}</td>`;
 }
 table = (cellFn, head) => `<table class="bz"><thead><tr><th></th><th>東</th><th>西</th></tr></thead><tbody>${levels.map(lv => `<tr><td class="rk">${lv}</td>${cellFn(sideCode(lv, "E"))}${cellFn(sideCode(lv, "W"))}</tr>`).join("")}</tbody></table>`
 html`<div class="banzuke-wrap">
@@ -74,6 +74,6 @@ html`<div class="banzuke-wrap">
 - 左の力士の下に出ている「前場所 …」は、**予想の材料になった前場所の地位と成績** (勝-負-休) です。
 - 右で色が付いている力士の「実際: …」は、その力士が実際に収まった位置です。**幕内の下位や十両に落ちた力士を、予想では幕内に残した**ようなずれが、赤系で現れます。
 - 横綱・大関は予測モデルでなくルール (前場所の勝ち星順) で並べているので、ほとんどがぴったりになります。関脇・小結・前頭の中位以降が最も難しい部分です。
-- 力士の名前は、その場所に使っていた名前です。漢字は幕内・十両とも星取表から取っています (対応づけできなかった一部は、同じ力士の別の場所の表記で補っています)。部屋は幕内のみです。
+- 力士の名前は、その場所に使っていた名前です。漢字は幕内・十両とも星取表から取っています (対応づけできなかった一部は、同じ力士の別の場所の表記で補っています。関取経験のない幕下力士が予想で十両に入った場合など、漢字が見つからないごく一部はローマ字から機械的に起こしたカタカナです)。ローマ字表記は名前にマウスを乗せると出ます。名前の下は所属部屋です (幕内のみ)。
 
 次: [手法と限界](method.qmd)
