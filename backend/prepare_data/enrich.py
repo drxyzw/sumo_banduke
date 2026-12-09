@@ -27,7 +27,7 @@ CREATE TABLE rikishi_basho_heya (
     PRIMARY KEY (basho_id, rikishi_id)
 );
 CREATE TABLE rikishi_basho_shikona (
-    basho_id TEXT NOT NULL, rikishi_id INTEGER NOT NULL, division TEXT NOT NULL,   -- 幕内・十両の番付行のみ
+    basho_id TEXT NOT NULL, rikishi_id INTEGER NOT NULL, division TEXT NOT NULL,   -- 幕内・十両の全番付行と、星取表に載った幕下上位の行
     shikona_jp TEXT,               -- その場所の漢字シコ名 (出所が 'romaji' のときは NULL)
     source TEXT NOT NULL,          -- hositori: 星取表 / neighbour: 同じ力士の別場所 (ローマ字が同じ) / master: 力士マスタ / romaji: 漢字なし
     PRIMARY KEY (basho_id, rikishi_id)
@@ -315,7 +315,7 @@ def add_shikona_jp(con: sqlite3.Connection, raw: Path, log=print) -> None:
             stats["basho_page_missing"] += 1
             continue
         rows = parse_basho(gzip.decompress(p.read_bytes()).decode("cp932", "replace"))
-        for division in ("Makuuchi", "Juryo"):
+        for division in ("Makuuchi", "Juryo", "Makushita"):   # 幕下は星取表に上位だけが載る (枚数で対応づけ、並び順は使わない)
             for side in ("East", "West"):
                 hr = [r for r in rows if r.division == division and r.side == side]
                 br = con.execute("SELECT rikishi_id, rank_name, rank_number, wins, losses FROM banzuke WHERE basho_id=? AND "
@@ -326,7 +326,7 @@ def add_shikona_jp(con: sqlite3.Connection, raw: Path, log=print) -> None:
                     seen[rn] += 1
                     ours[(rn, num if num is not None else seen[rn])].append((rid, w, l))
                 hkeys = Counter((r.rank_name, r.rank_number if r.rank_number is not None else r.ordinal) for r in hr)
-                positional = len(hr) == len(br)   # 同じ側の行数が同じなら、張出などで枚数が重複・欠落していても並び順で対応づけられる
+                positional = len(hr) == len(br) and division != "Makushita"   # 同じ側の行数が同じなら、張出などで枚数が重複・欠落していても並び順で対応づけられる
                 ok_rows, n_side = [], 0
                 for i, r in enumerate(hr):
                     key = (r.rank_name, r.rank_number if r.rank_number is not None else r.ordinal)
@@ -396,6 +396,11 @@ def add_shikona_jp(con: sqlite3.Connection, raw: Path, log=print) -> None:
             continue
         out.append((b, rid, div, None, "romaji"))
         stats["source_romaji"] += 1
+    # 幕下上位: 星取表で対応づけできた行だけを入れる (補完はしない)。関取経験のない幕下力士の漢字の出どころ
+    for (b, rid), (div, sj) in sorted(found.items()):
+        if div == "Makushita":
+            out.append((b, rid, div, sj, "hositori"))
+            stats["source_hositori_makushita"] += 1
     con.executemany("INSERT INTO rikishi_basho_shikona VALUES (?,?,?,?,?)", out)
     tot = Counter(d for _, _, d, _, _ in out)
     kj = Counter(d for _, _, d, s_, _ in out if s_ is not None)
