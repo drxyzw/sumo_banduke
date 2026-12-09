@@ -29,7 +29,7 @@ CREATE TABLE rikishi_basho_heya (
 CREATE TABLE rikishi_basho_shikona (
     basho_id TEXT NOT NULL, rikishi_id INTEGER NOT NULL, division TEXT NOT NULL,   -- 幕内・十両の全番付行と、星取表に載った幕下上位の行
     shikona_jp TEXT,               -- その場所の漢字シコ名 (出所が 'romaji' のときは NULL)
-    source TEXT NOT NULL,          -- hositori: 星取表 / neighbour: 同じ力士の別場所 (ローマ字が同じ) / master: 力士マスタ / romaji: 漢字なし
+    source TEXT NOT NULL,          -- hositori: 星取表 / neighbour: 同じ力士の別場所 (ローマ字が同じ) / master: 力士マスタ / romaji: 漢字なし / manual: shikona_overrides.csv
     PRIMARY KEY (basho_id, rikishi_id)
 );
 CREATE TABLE heya_change (
@@ -281,6 +281,27 @@ def _jp_shikona_from_master(sj: str | None) -> str | None:
 
 def _romaji_key(x: str | None) -> str:
     return (x or "").rstrip("#").strip().lower()
+
+
+def apply_shikona_overrides(con: sqlite3.Connection, path: Path | None, log=print) -> None:
+    """手動の漢字シコ名 (shikona_overrides.csv) を rikishi_basho_shikona に入れる (source='manual'、既存行は上書き)。
+
+    from_basho〜to_basho のその力士の全番付行 (段を問わない) が対象。漢字の出どころが無い力士や、星取表の誤記を直すのに使う。
+    """
+    import csv
+    if path is None or not path.exists():
+        return
+    n = 0
+    with path.open(encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            rows = con.execute("SELECT basho_id, division FROM banzuke WHERE rikishi_id=? AND basho_id BETWEEN ? AND ?",
+                               (int(r["rikishi_id"]), r["from_basho"], r["to_basho"])).fetchall()
+            if not rows:
+                log(f"shikona override matched no banzuke rows: {dict(r)}")
+            con.executemany("INSERT OR REPLACE INTO rikishi_basho_shikona VALUES (?,?,?,?, 'manual')",
+                            [(b, int(r["rikishi_id"]), d, r["shikona_jp"]) for b, d in rows])
+            n += len(rows)
+    log(f"shikona overrides: {n} rows")
 
 
 def add_shikona_jp(con: sqlite3.Connection, raw: Path, log=print) -> None:

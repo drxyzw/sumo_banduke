@@ -318,3 +318,21 @@ class CorrectionsAndAbsencesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShikonaOverrideTest(unittest.TestCase):
+    """apply_shikona_overrides: 期間内のその力士の全番付行 (段を問わない) を manual で上書き・追加する。"""
+
+    def test_override(self):
+        from prepare_data.enrich import SCHEMA_EXTRA, apply_shikona_overrides
+        con = sqlite3.connect(":memory:")
+        con.executescript("CREATE TABLE banzuke (basho_id, rikishi_id, division);" + SCHEMA_EXTRA)
+        con.executemany("INSERT INTO banzuke VALUES (?,?,?)",
+                        [("197009", 7, "Sandanme"), ("197011", 7, "Makushita"), ("197105", 7, "Makushita"), ("197011", 8, "Juryo")])
+        con.execute("INSERT INTO rikishi_basho_shikona VALUES ('197011', 7, 'Makushita', '高ノ峰', 'hositori')")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "o.csv"
+            p.write_text("rikishi_id,from_basho,to_basho,shikona_jp,source,note\n7,196605,197103,若三国,x,y\n", encoding="utf-8")
+            apply_shikona_overrides(con, p, log=lambda *_: None)
+        self.assertEqual(con.execute("SELECT basho_id, division, shikona_jp, source FROM rikishi_basho_shikona ORDER BY 1").fetchall(),
+                         [("197009", "Sandanme", "若三国", "manual"), ("197011", "Makushita", "若三国", "manual")])

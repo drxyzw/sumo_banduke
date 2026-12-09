@@ -7,7 +7,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from .enrich import (DRAW_KIMARITE, SCHEMA_EXTRA, add_heya, add_shikona_jp, apply_corrections, fix_sekitori_absences,
+from .enrich import (DRAW_KIMARITE, SCHEMA_EXTRA, add_heya, add_shikona_jp, apply_corrections, apply_shikona_overrides, fix_sekitori_absences,
                      load_corrections)
 from .fetch import DIVISIONS, read_json, _parse_date
 
@@ -257,6 +257,7 @@ def build(raw: Path, db_path: Path, log=print, corrections_path: Path | None = N
     fix_sekitori_absences(con, log)
     add_heya(con, raw, log)
     add_shikona_jp(con, raw, log)
+    apply_shikona_overrides(con, corrections_path.parent / "shikona_overrides.csv", log)
     con.commit()
     con.close()
     tmp.replace(db_path)
