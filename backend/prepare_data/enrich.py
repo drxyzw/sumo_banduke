@@ -350,6 +350,11 @@ def add_shikona_jp(con: sqlite3.Connection, raw: Path, log=print) -> None:
                 positional = len(hr) == len(br) and division != "Makushita"   # 同じ側の行数が同じなら、張出などで枚数が重複・欠落していても並び順で対応づけられる
                 ok_rows, n_side = [], 0
                 for i, r in enumerate(hr):
+                    if division == "Makushita" and r.rank_number is None:
+                        # 幕下の枚数なしの行 (「幕下十五枚目格付出」など)。並び順で枚数を補うと隣の枚数の力士と取り違える
+                        # (202209 東幕下16 西乃龍が付出の川副と対応づいた。勝敗も同じ 4-3 で検証をすり抜けた) ので使わない
+                        stats["Makushita_unnumbered_skipped"] += 1
+                        continue
                     key = (r.rank_name, r.rank_number if r.rank_number is not None else r.ordinal)
                     n_side += 1
                     stats[f"{division}_page_rows"] += 1
