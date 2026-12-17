@@ -6,8 +6,13 @@
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
+
+# LightGBM / ランダムフォレストのスレッド数 (環境変数 BANZUKE_N_JOBS または --n-jobs で変更。既定 3)
+N_JOBS = int(os.environ.get("BANZUKE_N_JOBS", 3))
 
 FEATURES = [
     "pos_a", "pos_b", "pos_c", "class_idx", "rank_number", "west", "tsukedashi",
@@ -150,7 +155,7 @@ class LGBM:
     def __init__(self, n_estimators=160, lr=0.08, num_leaves=31, min_child=30, objective="l2"):
         self.kw = dict(n_estimators=n_estimators, learning_rate=lr, num_leaves=num_leaves, min_child_samples=min_child,
                        subsample=0.8, subsample_freq=1, colsample_bytree=0.8, reg_lambda=1.0, objective=objective,
-                       verbosity=-1, n_jobs=3, random_state=0)
+                       verbosity=-1, n_jobs=N_JOBS, random_state=0)
 
     def fit(self, X, y, groups=None):
         import lightgbm as lgb
@@ -168,7 +173,7 @@ class LGBM:
 class RF:
     def __init__(self, n_estimators=60, max_rows=40000, min_leaf=20, max_depth=14):
         self.kw = dict(n_estimators=n_estimators, min_samples_leaf=min_leaf, max_depth=max_depth, max_features=0.5,
-                       n_jobs=3, random_state=0)
+                       n_jobs=N_JOBS, random_state=0)
         self.max_rows = max_rows
 
     def fit(self, X, y, groups=None):

@@ -110,6 +110,9 @@ def load_states(db: Path, raw: Path) -> pd.DataFrame:
     # 大関の角番: 大関で、前場所も大関で負け越し (関取で8勝未満) または全休。公傷期は全休を負け越しとみなさない (近似)
     o_prev_fail = (bz.p1_class_idx == 1) & ((bz.p1_wins < 8) & ~((bz.kosho_ozeki_era == 1) & (bz.p1_full_kyujo == 1)))
     bz["kadoban"] = ((bz.class_idx == 1) & o_prev_fail).astype(int)
+    # 旧制度 (〜1969年5月場所) の「3場所連続負け越し」用: 2場所前も大関で失敗 (p2 は連続して載っている場合のみ。中止場所はbidxに無いので飛ばされる)
+    o_p2_fail = (bz.p2_class_idx == 1) & ((bz.p2_wins < 8) & ~((bz.kosho_ozeki_era == 1) & (bz.p2_full_kyujo == 1)))
+    bz["kadoban2"] = ((bz.kadoban == 1) & o_p2_fail).astype(int)
     bz["o_fail_now"] = ((bz.class_idx == 1) & (bz.wins < 8) & ~((bz.kosho_ozeki_era == 1) & (bz.full_kyujo == 1))).astype(int)
     return bz.sort_values(["bidx", "banzuke_order"]).reset_index(drop=True)
 

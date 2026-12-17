@@ -6,6 +6,9 @@
     python -m banzuke_model evaluate --scale c --window 0 --models stay,net_half,net_fit,linear,lgbm,rf --tag main
     python -m banzuke_model kappa --scale b --models all --status none,rules --tag main   # 保存済みの予測から QWK・κ を計算 (status は none/rules のみ。clf は未対応)
     python -m banzuke_model export-dashboard --out ../frontend/data   # ダッシュボード用データ (コミットする)。--no-hositori で漢字シコ名・部屋を除く
+    # 重い処理 (evaluate) は 10コア/14GB 機で全部並列にするとメモリ・CPU 不足で落ちる。同時に動かすのは最大2プロセス、合計スレッド数は約5まで
+    #   (例: --n-jobs 2 か 3 で2本)。空きメモリ (free) が約4GB未満なら新しく起動しない。
+    #   --n-jobs N (または環境変数 BANZUKE_N_JOBS) で LightGBM/RF のスレッド数を変える (既定: モデル 3、昇進分類器 4)
     python -m banzuke_model eras                    # 時代ごとの係数・特徴量重要度
     python -m banzuke_model report                  # 結果を data/model/results.json にまとめる
 """
@@ -40,9 +43,13 @@ def main():
     p.add_argument("--status", default="none,rules,clf", help="地位ルールの使い方 (none/rules/clf をカンマ区切り)")
     p.add_argument("--start", default="196501")
     p.add_argument("--tag", default="main")
+    p.add_argument("--n-jobs", type=int, default=None, help="LightGBM/RF のスレッド数 (既定: モデル 3、昇進分類器 4)")
     p.add_argument("--no-hositori", action="store_true", help="export-dashboard: 漢字シコ名と部屋 (sumo-hositori 由来) を入れない")
     p.add_argument("--out", default=str(BACKEND.parent / "frontend" / "data"), help="export-dashboard の出力先")
     a = p.parse_args()
+    if a.n_jobs:
+        import os
+        os.environ["BANZUKE_N_JOBS"] = str(a.n_jobs)   # models / status を import する前に設定する
     OUT.mkdir(parents=True, exist_ok=True)
 
     if a.cmd == "dataset":

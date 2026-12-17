@@ -83,10 +83,11 @@ class AssignTest(unittest.TestCase):
 
 @unittest.skipUnless(HAVE, "pandas/numpy が必要")
 class StatusRuleTest(unittest.TestCase):
-    def test_kadoban_only_since_1969_07(self):
-        df = pd.DataFrame({"basho_id": ["196905", "196907", "202001"], "class_idx": [1, 1, 1], "kadoban": [1, 1, 0],
-                           "o_fail_now": [1, 1, 1]})
-        self.assertEqual(rule_ozeki_demoted(df).tolist(), [False, True, False])
+    def test_kadoban_rule_by_era(self):
+        # 1969-07 以降は2場所連続 (kadoban)、それ以前は3場所連続 (kadoban2) の失敗で陥落
+        df = pd.DataFrame({"basho_id": ["196905", "196905", "196907", "196907", "202001"], "class_idx": [1, 1, 1, 1, 1],
+                           "kadoban": [1, 1, 1, 0, 0], "kadoban2": [0, 1, 0, 0, 0], "o_fail_now": [1, 1, 1, 1, 1]})
+        self.assertEqual(rule_ozeki_demoted(df).tolist(), [False, True, True, False, False])
 
     def test_special_return_to_ozeki(self):
         df = pd.DataFrame({"basho_id": ["200001", "200001", "196905", "200001"], "class_idx": [2, 2, 2, 3], "p1_class_idx": [1, 1, 1, 1],

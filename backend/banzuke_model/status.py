@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
+
+# 昇進分類器 (LightGBM) のスレッド数 (環境変数 BANZUKE_N_JOBS または --n-jobs で変更。既定 4)
+N_JOBS = int(os.environ.get("BANZUKE_N_JOBS", 4))
 
 # 分類器の特徴量
 PROMO_FEATURES = ["wins", "losses", "net", "absences", "full_kyujo", "class_idx", "pos_a", "pos_b", "yusho", "jun_yusho", "sansho",
@@ -24,11 +29,17 @@ def add_counts(tr: pd.DataFrame) -> pd.DataFrame:
 
 # ---- ルール ----
 def rule_ozeki_demoted(tr: pd.DataFrame) -> pd.Series:
-    """大関の角番ルール: 前場所も負け越し (角番) で、今場所も負け越し/全休 → 関脇へ陥落。
+    """大関の陥落ルール (今場所も負け越し/全休 = o_fail_now が前提)。
 
-    角番制度は 1969年7月場所から (それ以前は連続負け越しでも陥落しなかった: 1960年代の誤検出の大半)。
+    - 1969年7月場所以降: 前場所も大関で失敗 (角番, kadoban) → 2場所連続の負け越しで関脇へ陥落。
+    - 1969年5月場所まで (年6場所制の 1958年〜): 2場所前・前場所・今場所の3場所連続で大関として失敗 (kadoban2) → 陥落。
+      旧制度の陥落は 松登 (1959-01) と 若羽黒 (1962-01) の2例のみ。特例復帰は無い。
+    出典 (準公式: 報道・二次資料): https://ja.wikipedia.org/wiki/角番 , https://spaia.jp/column/sumo/23518
     """
-    return (tr["basho_id"] >= "196907") & (tr["class_idx"] == 1) & (tr["kadoban"] == 1) & (tr["o_fail_now"] == 1)
+    base = (tr["class_idx"] == 1) & (tr["o_fail_now"] == 1)
+    new_rule = (tr["basho_id"] >= "196907") & (tr["kadoban"] == 1)
+    old_rule = (tr["basho_id"] < "196907") & (tr["kadoban2"] == 1)
+    return base & (new_rule | old_rule)
 
 
 def rule_promote_ozeki(tr: pd.DataFrame) -> pd.Series:
@@ -70,7 +81,7 @@ class PromoClassifier:
             self.m = None
             return self
         self.m = lgb.LGBMClassifier(n_estimators=150, learning_rate=0.05, num_leaves=7, min_child_samples=5,
-                                    subsample=0.8, subsample_freq=1, colsample_bytree=0.8, verbosity=-1, n_jobs=4, random_state=0)
+                                    subsample=0.8, subsample_freq=1, colsample_bytree=0.8, verbosity=-1, n_jobs=N_JOBS, random_state=0)
         self.m.fit(X[PROMO_FEATURES], y)
         return self
 
