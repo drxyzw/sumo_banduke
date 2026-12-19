@@ -22,7 +22,7 @@ FEATURES = [
     "p2_wins", "p2_net", "p2_pos_c", "p2_full_kyujo", "present_p2",
     "w3", "net3", "sanyaku_w3", "sanyaku_n3", "kadoban", "o_fail_now",
     "kosho_era", "kosho_ozeki_era", "year", "month",
-    "n_div_t", "n_div_next", "d_cap", "n_leave_div", "n_leave_mdiv", "n_strong_below",
+    "n_div_t", "d_cap", "n_leave_div", "n_leave_mdiv", "n_strong_below",
     "age", "career_basho", "n_seen",
 ]
 

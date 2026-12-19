@@ -15,7 +15,7 @@ import pandas as pd
 
 from prepare_data.enrich import _jp_shikona_from_master
 
-from .evaluate import assess, summarize
+from .evaluate import assess, slot_count_accuracy, slot_count_table, summarize
 from .kana import romaji_to_katakana
 from .metrics import DIV_IDX, decade_of, kappa_unweighted, movement_categories, weighted_kappa_tables
 from .status import rule_ozeki_demoted, rule_promote_ozeki, rule_promote_yokozuna
@@ -85,8 +85,8 @@ def metric_rows(res: pd.DataFrame, config: str) -> list[dict]:
 def timeline_rows(res: pd.DataFrame) -> list[dict]:
     """対象場所ごとの指標 (主要な階級のみ)。"""
     r = res.copy()
-    r["err"] = (r.pred_idx - r.act_idx).abs()
-    r["exact"] = (r.pred_slot_order == r.n_banzuke_order).astype(float)
+    r["err"] = (r.pred_cat_level - r.act_cat).abs()
+    r["exact"] = (r.err == 0).astype(float)
     r["w1"] = (r.err <= 1).astype(float)
     rows = []
     for div, label in (("Makuuchi", "Makuuchi"), ("Juryo", "Juryo"), ("Makushita", "Makushita"), (None, "all")):
@@ -132,7 +132,8 @@ def explorer(res: pd.DataFrame, tr: pd.DataFrame, st: pd.DataFrame, db: Path, us
     out = []
     for tb, grp in rr.groupby("n_basho_id"):
         slots = st[(st.basho_id == tb) & st.division.isin(["Makuuchi", "Juryo"])].sort_values("banzuke_order")
-        by_model = {m: g.assign(err=g.pred_idx - g.act_idx).set_index("pred_slot_order") for m, g in grp.groupby("model")}
+        # 予想の位置と実際の位置の差 (それぞれの番付での半枚単位の通し位置。評価の指標と同じ定義)
+        by_model = {m: g.assign(err=(g.pred_cat_level - g.act_cat).astype(int)).set_index("rikishi_id") for m, g in grp.groupby("model")}
         players: dict[int, int] = {}
         plist: list[list] = []
 
@@ -157,11 +158,7 @@ def explorer(res: pd.DataFrame, tr: pd.DataFrame, st: pd.DataFrame, db: Path, us
             er = {}
             for m in ("lgbm", "linear"):
                 g = by_model.get(m)
-                if g is not None and t is not None:
-                    q = g[g.rikishi_id == rid]
-                    er[m] = int(q.err.iloc[0]) if len(q) else 0
-                else:
-                    er[m] = 0
+                er[m] = int(g.err.loc[rid]) if g is not None and rid in g.index else 0
             tcode = _code(t["rank_name"], t["rank_number"], t["side"]) if t is not None else None
             acode = _code(row_tb["rank_name"], row_tb["rank_number"], row_tb["side"]) if row_tb is not None else None
             plist.append([name, kanji,
@@ -171,20 +168,15 @@ def explorer(res: pd.DataFrame, tr: pd.DataFrame, st: pd.DataFrame, db: Path, us
             players[rid] = len(plist) - 1
             return players[rid]
 
-        srows = []
-        for _, s in slots.iterrows():
-            a = int(s["rikishi_id"])
-            row = [_code(s["rank_name"], s["rank_number"], s["side"]), pid(a)]
-            for m in ("lgbm", "linear"):
-                g = by_model.get(m)
-                if g is not None and s["banzuke_order"] in g.index:
-                    row.append(pid(int(g.loc[s["banzuke_order"], "rikishi_id"])))
-                else:
-                    row.append(pid(a))          # t に載っていなかった力士の枠 (オラクルで固定)
-            srows.append(row)
-        out.append({"b": tb, "p": plist, "s": srows})
+        srows = [[_code(x["rank_name"], x["rank_number"], x["side"]), pid(int(x["rikishi_id"]))] for _, x in slots.iterrows()]
+        qrows = {}
+        for m in ("lgbm", "linear"):
+            g = by_model.get(m)
+            qrows[m] = [] if g is None else [[_code(x.pred_rank_name, x.pred_rank_number, x.pred_side), pid(int(rid))]
+                                              for rid, x in g[g.pred_division.isin(["Makuuchi", "Juryo"])].sort_values("pred_slot_order").iterrows()]
+        out.append({"b": tb, "p": plist, "s": srows, "q": qrows})
     return {"fields_player": ["name", "kanji", "heya", "t_rank", "t_w", "t_l", "t_a", "act_rank", "err_lgbm", "err_linear", "kanji_src"],
-            "fields_slot": ["slot", "actual", "pred_lgbm", "pred_linear"], "basho": out}
+            "fields_slot": ["slot", "actual"], "fields_pred": ["slot", "player"], "basho": out}
 
 
 def kanji_names(db: Path) -> dict[tuple[str, int], str]:
@@ -245,10 +237,18 @@ def export_dashboard(out: Path, model_dir: Path, db: Path, log=print, use_hosito
         if cfg == "all":
             timeline = timeline_rows(res)
             expl = explorer(res, tr, st, db, use_hositori)
+            # 参考: 実際の次場所の枠の並び (次場所の番付を見ないと分からない情報) に入れた場合の指標 (全期間・全階級の行だけ)
+            ref = assess(tr, st, preds, "b", "rules", None, START, structure="actual")
+            ref_rows = [x for x in metric_rows(ref, "ref") if x["division"] == "all" and x["decade"] == "all"]
+            del ref
+            # 枠の数 (横綱〜小結の数、各段の人数) の予想の当たり方
+            cnt_acc = slot_count_accuracy(slot_count_table(tr, st, "rules", None, START))
         del res
     pd.DataFrame(metrics)[["config", "model", "division", "decade", "n", "exact", "w1", "mae", "qwk", "lwk", "k_div", "k_stat"]] \
         .to_csv(out / "metrics.csv", index=False, float_format="%.4g")
     pd.DataFrame(timeline).to_csv(out / "timeline.csv", index=False)
+    pd.DataFrame(ref_rows)[["model", "n", "exact", "w1", "mae", "qwk", "lwk", "k_div", "k_stat"]].to_csv(out / "ref_actual_structure.csv", index=False, float_format="%.4g")
+    cnt_acc.to_csv(out / "slotcounts.csv", index=False, float_format="%.4g")
     sl = pd.DataFrame(json.loads((model_dir / "era_slopes.json").read_text()))[["window", "region", "n", "half_ranks_per_net_win", "se"]]
     sl.to_csv(out / "slopes.csv", index=False)
     imp = pd.DataFrame(json.loads((model_dir / "era_importance.json").read_text()))
@@ -257,7 +257,8 @@ def export_dashboard(out: Path, model_dir: Path, db: Path, log=print, use_hosito
     (out / "explorer.json").write_text(json.dumps(expl, ensure_ascii=False, separators=(",", ":")))
     counts = json.loads((model_dir / "dataset_counts.json").read_text())
     meta = {"generated_from": "backend/data/model (評価結果)", "transitions": int(len(tr)),
-            "evaluated_rows": int((tr.n_basho_id >= START).sum()), "target_basho": int(tr[tr.n_basho_id >= START].n_basho_id.nunique()),
+            "evaluated_rows": int((tr.n_basho_id >= START).sum()),
+            "scored_rows": int(next(x["n"] for x in metrics if x["division"] == "all" and x["decade"] == "all")), "target_basho": int(tr[tr.n_basho_id >= START].n_basho_id.nunique()),
             "first_target": START, "last_target": str(tr.n_basho_id.max()), "counts": counts,
             "models": MODELS, "divisions": DIVS, "configs": {k: v[1] for k, v in CONFIGS.items()}}
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))

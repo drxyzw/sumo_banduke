@@ -41,12 +41,16 @@ class ExportTest(unittest.TestCase):
 
     def test_explorer_integrity(self):
         e = json.loads((DATA / "explorer.json").read_text(encoding="utf-8"))
-        self.assertEqual(e["fields_slot"], ["slot", "actual", "pred_lgbm", "pred_linear"])
+        self.assertEqual(e["fields_slot"], ["slot", "actual"])
+        self.assertEqual(e["fields_pred"], ["slot", "player"])
         self.assertGreater(len(e["basho"]), 300)
         for b in e["basho"][:: max(1, len(e["basho"]) // 20)]:
             n = len(b["p"])
             for s in b["s"]:
-                self.assertTrue(all(0 <= i < n for i in s[1:]), b["b"])
+                self.assertTrue(0 <= s[1] < n, b["b"])
+            for m in ("lgbm", "linear"):
+                self.assertGreaterEqual(len(b["q"][m]), 55, b["b"])           # 予想した幕内+十両の全行が出る (実際の人数より多くても欠けない)
+                self.assertTrue(all(0 <= q[1] < n for q in b["q"][m]), b["b"])
             for p in b["p"]:
                 self.assertEqual(len(p), len(e["fields_player"]))
         last = e["basho"][-1]["s"]

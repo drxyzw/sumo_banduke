@@ -5,8 +5,8 @@ export const MODELS = [
   {id: "net_fit", ja: "勝ち越し幅の線形 (1本)", base: true, color: "#E69F00", dash: "6,3"},
   {id: "region_slope", ja: "位置帯別の傾き", base: true, color: "#CC79A7", dash: "6,3"},
   {id: "linear", ja: "線形 (交互作用)", base: false, color: "#0072B2", dash: null},
-  {id: "lgbm", ja: "LightGBM", base: false, color: "#D55E00", dash: null},
-  {id: "rf", ja: "ランダムフォレスト", base: false, color: "#009E73", dash: null}
+  {id: "lgbm", ja: "決定木の集まり (LightGBM)", base: false, color: "#D55E00", dash: null},
+  {id: "rf", ja: "決定木の多数決 (ランダムフォレスト)", base: false, color: "#009E73", dash: null}
 ];
 export const MODEL_IDS = MODELS.map(m => m.id);
 export const modelJa = Object.fromEntries(MODELS.map(m => [m.id, m.ja]));
@@ -21,12 +21,12 @@ export const DIVISIONS = [
 export const divJa = Object.fromEntries(DIVISIONS.map(d => [d.id, d.ja]));
 
 export const METRICS = [
-  {id: "exact", ja: "完全一致率 (地位・枚数・東西まで一致)", fmt: ".1%", better: "high"},
+  {id: "exact", ja: "完全一致率 (予想と実際が同じ位置)", fmt: ".1%", better: "high"},
   {id: "w1", ja: "±1枠以内の率", fmt: ".1%", better: "high"},
-  {id: "mae", ja: "平均絶対誤差 (枠)", fmt: ".2f", better: "low"},
-  {id: "qwk", ja: "QWK (段内の順位の二次重み付きκ)", fmt: ".3f", better: "high"},
-  {id: "k_div", ja: "昇降κ (昇進/同じ/陥落)", fmt: ".3f", better: "high"},
-  {id: "k_stat", ja: "関取の地位κ (横綱〜十両〜幕下以下)", fmt: ".3f", better: "high"}
+  {id: "mae", ja: "平均のずれ (枠)", fmt: ".2f", better: "low"},
+  {id: "qwk", ja: "段内の順位の一致度 (ずれが大きいほど重く減点)", fmt: ".3f", better: "high"},
+  {id: "k_div", ja: "昇降の一致度 (昇進/同じ/陥落)", fmt: ".3f", better: "high"},
+  {id: "k_stat", ja: "関取の地位の一致度 (横綱〜十両〜幕下以下)", fmt: ".3f", better: "high"}
 ];
 export const metricById = Object.fromEntries(METRICS.map(m => [m.id, m]));
 
@@ -66,8 +66,8 @@ export const FEATURE_JA = {
   pos_b: "位置 (番付全体)", pos_c: "位置 (固定ラベル)", rank_number: "枚数", class_idx: "地位", kk: "勝ち越し", mk: "負け越し",
   full_kyujo: "全休", kyujo_any: "一部休場", yusho: "優勝", jun_yusho: "次点", sansho: "三賞", p1_wins: "前場所の勝ち星",
   p1_net: "前場所の勝ち越し幅", p1_pos_c: "前場所の位置", p2_wins: "2場所前の勝ち星", w3: "3場所の勝ち星合計", net3: "3場所の勝ち越し幅合計",
-  sanyaku_w3: "三役での3場所勝ち星", kadoban: "角番", n_div_next: "次場所の段の人数 (オラクル)", n_div_t: "段の人数",
-  d_cap: "段の人数の増減 (オラクル)", n_leave_div: "段を去る人数 (オラクル)", n_leave_mdiv: "モデル区分を去る人数 (オラクル)",
+  sanyaku_w3: "三役での3場所勝ち星", kadoban: "角番", n_div_t: "段の人数",
+  d_cap: "段の定員の変化 (事前発表)", n_leave_div: "段を去る人数 (引退)", n_leave_mdiv: "モデル区分を去る人数 (引退)",
   n_strong_below: "下位の好成績者数", age: "年齢", career_basho: "キャリア (場所数)", n_seen: "番付登場回数", year: "年", month: "場所月",
   west: "西", draws: "引分", sched: "取組数"
 };

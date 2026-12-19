@@ -68,7 +68,7 @@ html`<div class="cards">
 <div class="card-stat"><div class="v">${kbAll.tp}</div><div class="l">陥落を当てた (TP)</div></div>
 <div class="card-stat"><div class="v">${kbAll.fp}</div><div class="l">外れて陥落しなかった (FP)</div></div>
 <div class="card-stat"><div class="v">${kbAll.fn}</div><div class="l">見逃した陥落 (FN)</div></div>
-<div class="card-stat"><div class="v">${pct(kbAll.tp / (kbAll.tp + kbAll.fp))} / ${pct(kbAll.tp / (kbAll.tp + kbAll.fn))}</div><div class="l">適合率 / 再現率</div></div>
+<div class="card-stat"><div class="v">${pct(kbAll.tp / (kbAll.tp + kbAll.fp))} / ${pct(kbAll.tp / (kbAll.tp + kbAll.fn))}</div><div class="l">「陥落と判定したうち当たった割合」/「実際の陥落のうち当てた割合」</div></div>
 </div>`
 ```
 
@@ -85,15 +85,15 @@ ${kb.filter(d => d.decade !== "all").map(d => `<tr><td>${decJa(d.decade)}</td><t
 昇進は明文化された基準がなく、運用も時代で変わります。ここでは次の2つを比べました (1965年以降)。
 
 - **ルール**: 大関昇進 = 「三役3場所で合計33勝以上、かつ今場所10勝以上」、または**特例復帰**。横綱昇進 = 「大関で2場所連続優勝 (または前場所13勝以上で優勝)、かつ今場所13勝以上」。
-- **分類器**: LightGBM で昇進するかを判定 (候補は大関昇進なら勝ち越した三役〜前頭、横綱昇進なら大関)。ウォークフォワードで学習。
+- **分類器**: 決定木の集まり (LightGBM) で昇進するかを判定 (候補は大関昇進なら勝ち越した三役〜前頭、横綱昇進なら大関)。過去の場所だけで学習し、場所を1つずつ進めて評価。
 
 ```{ojs}
 pr = status.promotion
 prRows = [["promotion_to_O", "大関昇進"], ["promotion_to_Y", "横綱昇進"]].flatMap(([k, ja]) => {
   const o = pr[k];
   return [["rule", "ルール"], ["classifier", "分類器"]].flatMap(([m, mj]) => [
-    {target: ja, method: mj, metric: "適合率", value: o[m].precision, ...o[m]},
-    {target: ja, method: mj, metric: "再現率", value: o[m].recall, ...o[m]}]);
+    {target: ja, method: mj, metric: "当たりの割合 (判定したうち)", value: o[m].precision, ...o[m]},
+    {target: ja, method: mj, metric: "当てた割合 (実際のうち)", value: o[m].recall, ...o[m]}]);
 })
 Plot.plot({
   width: Math.min(width, 900), height: 340, marginLeft: 50, marginBottom: 40,
@@ -114,8 +114,8 @@ ${[["promotion_to_O", "大関昇進"], ["promotion_to_Y", "横綱昇進"]].map((
 ```
 
 ```{ojs}
-html`<div class="note"><b>読み取れること</b>: 大関昇進は、ルールは適合率が高く (${pct(pr.promotion_to_O.rule.precision)}) 再現率が低め (${pct(pr.promotion_to_O.rule.recall)}) ですが、
-分類器は再現率が高く (${pct(pr.promotion_to_O.classifier.recall)}) 適合率はやや下がります (${pct(pr.promotion_to_O.classifier.precision)})。<b>基準を満たさなくても昇進したケース</b> (協会の裁量) を分類器は一部拾えます。
+html`<div class="note"><b>読み取れること</b>: 大関昇進は、ルールは、昇進と判定したうち当たった割合が高く (${pct(pr.promotion_to_O.rule.precision)}) 実際の昇進のうち当てた割合が低め (${pct(pr.promotion_to_O.rule.recall)}) ですが、
+分類器は、実際の昇進のうち当てた割合が高く (${pct(pr.promotion_to_O.classifier.recall)}) 判定したうち当たった割合はやや下がります (${pct(pr.promotion_to_O.classifier.precision)})。<b>基準を満たさなくても昇進したケース</b> (協会の裁量) を分類器は一部拾えます。
 横綱昇進は件数が少なく (${pr.promotion_to_Y.actual_promotions}件)、ルールのほうが分類器より安定して当たります。
 番付の予想では、これらの昇進の判定を、横綱群・大関群に入れる力士を決めるために使っています。</div>`
 ```
@@ -133,6 +133,6 @@ ${sr.map(d => `<tr style="${d.rule_fires ? "font-weight:600" : "opacity:0.7"}"><
 <p>${d3.sum(sr, d => d.rule_fires)} 件がルールに該当し、うち ${d3.sum(sr, d => d.rule_fires && d.returned)} 件が復帰。該当しなかった ${sr.length - d3.sum(sr, d => d.rule_fires)} 件の復帰は ${d3.sum(sr, d => !d.rule_fires && d.returned)} 件です。</p>`
 ```
 
-この特例復帰を入れると、大関昇進のルールの再現率は 0.58 から 0.69 に上がりました (適合率はほぼ変わらず)。
+この特例復帰を入れると、大関昇進のルールの実際の昇進のうち当てた割合は 0.58 から 0.69 に上がりました (判定したうち当たった割合はほぼ変わらず)。
 
 次: [番付エクスプローラー](explorer.qmd)

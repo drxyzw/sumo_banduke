@@ -1,5 +1,6 @@
 """ウォークフォワード評価: 各対象場所 t+1 について、t+1 より前に結果が分かっている遷移だけで学習して予測し、
-番付 (オラクルのスロット構造) へ割り当てて、順位の一致度を測る。"""
+場所 t までの情報から予想した次場所の枠の表 (structure.py) へ割り当てて、実際の番付との一致度を測る。
+参考として、実際の次場所の枠の並びに入れる評価 (structure='actual') も用意している (次場所の番付を見ないと分からない情報を使うので甘い評価)。"""
 
 from __future__ import annotations
 
@@ -10,9 +11,11 @@ import numpy as np
 import pandas as pd
 
 from . import models as M
-from .assign import assign_to_slots, order_continuing
+from .structure import (build_structure, dropoff_history, entrants_of, jonokuchi_history, predict_dropoff, sanyaku_history,
+                        sanyaku_rule_choose, slot_counts)
+from .assign import assign_to_slots, assign_to_structure, order_continuing
 from .status import (PromoClassifier, PROMO_FEATURES, add_counts, promo_candidates, promo_label, rule_ozeki_demoted,
-                     rule_promote_ozeki, rule_promote_yokozuna)
+                     rule_groups, rule_promote_ozeki, rule_promote_yokozuna)
 
 TRAIN_GROUPS = {"Y": "YO", "O": "YO", "SKM": "SKM", "J": "J", "Ms": "Ms", "Sd": "Sd", "Jd": "Jd", "Jk": "Jk"}
 MIN_TRAIN = 150
@@ -116,19 +119,68 @@ def slot_keys(slots: pd.DataFrame) -> pd.DataFrame:
     """1場所分のスロット表に key と cat_level を足す。
 
     key = 階級*10000 + 枚数*2 + (西=1)。横綱・大関・関脇・小結も枚数・東西を区別する (張出は枚数2などで別の半枚位置)。
-    cat_level = その番付に実在する key を上から数えた 0 始まりの通し番号 (= 半枚単位の位置、東西別)。
+    cat_level = 0 始まりの通し番号 (= 半枚単位の位置、東西別)。
+    実際の番付 (banzuke_order 列がある表) では、番付の並び順 (banzuke_order) で数える。幕下の付出などで同じ (階級, 枚数, 東西) の力士が
+    複数いる場合も、それぞれ別の位置になる。予想した枠の表 (banzuke_order 列なし) は key が重ならないので key の順位で数える。
     """
     s = slots.copy()
     s["key"] = s["class_idx"] * 10000 + s["rank_number"].fillna(1).astype(int) * 2 + (s["side"] == "West").astype(int)
-    s["cat_level"] = s["key"].rank(method="dense").astype(int) - 1
+    if "banzuke_order" in s.columns and s["banzuke_order"].notna().all():
+        s["cat_level"] = s["banzuke_order"].rank(method="first").astype(int) - 1
+    else:
+        s["cat_level"] = s["key"].rank(method="dense").astype(int) - 1
     return s
 
 
-def assess(tr, st, preds, scale, status_mode, promo_prob=None, start="196501"):
-    """各対象場所で割り当て→行ごとの結果を返す (model, status_mode ごと)。"""
-    st_by = {b: g for b, g in st.groupby("basho_id")}
+def make_context(tr, st):
+    """予想した枠の表を作るための、過去の場所から当てはめた情報 (序ノ口の人数の式、番付外への転落のルール、関脇・小結の枠の決め方の履歴)。"""
+    return {"jk": jonokuchi_history(tr, st), "drop": dropoff_history(st), "sk": sanyaku_history(tr, st, rule_groups(tr)),
+            "st_by": {b: g for b, g in st.groupby("basho_id")}}
+
+
+def prepare_target(tb, cont, g, status_mode, ctx):
+    """次場所 tb の予想に使う力士の集まり (pool) と、予想した枠の表を作る。
+
+    - 引退が公表されている力士は含めない (cont にも ghost にも入らない)。
+    - 引退の発表が無いのに次場所に載らなかった力士 (番付外への転落) は、ルール (dropoff_rule) で転落と予想されなかったものを ghost として pool に残す
+      (枠の予想の中では席を占めるが、評価の行には入らない)。転落と予想したのに実際は載った力士 (missed) は評価の行から外す。
+    戻り値: dict(pool, grp, ghost (pool の各行が ghost か), keep (cont の各行が評価に残るか), struct, stats)
+    """
+    st_by = ctx["st_by"]
+    t_b = cont["basho_id"].iloc[0]
+    t_rows = st_by[t_b]
+    drop = predict_dropoff(t_rows, ctx["drop"], t_b)
+    drop_ids = set(t_rows["rikishi_id"][drop])
+    keep = ~cont["rikishi_id"].isin(drop_ids).to_numpy()
+    unann = t_rows[(~t_rows["rikishi_id"].isin(set(cont["rikishi_id"]))) & (t_rows["retire_known"] == 0)]
+    ghosts = unann[~unann["rikishi_id"].isin(drop_ids)].reindex(columns=cont.columns)
+    pool = pd.concat([cont[keep], ghosts], ignore_index=True)
+    ghost = np.r_[np.zeros(int(keep.sum()), bool), np.ones(len(ghosts), bool)]
+    grp = np.r_[g[keep], np.full(len(ghosts), 2)]
+    t_sizes = t_rows.groupby("division").size().to_dict()
+    n_jk = int(((t_rows["division"] == "Jonokuchi") & (t_rows["retire_known"] == 0)).sum())
+    ent = entrants_of(st_by[tb], set(t_rows["rikishi_id"]))
+    rule = sanyaku_rule_choose(ctx["sk"], tb)
+    struct = slot_keys(build_structure(tb, t_sizes, pool, grp, status_mode, ent, ctx["jk"], rule, n_jk))
+    stats = {"n_unann_leave": len(unann), "n_dropoff_pred": int(len(drop_ids & set(t_rows["rikishi_id"][t_rows["retire_known"] == 0]))),
+             "n_ghost": len(ghosts), "n_missed": int((~keep).sum())}
+    return {"pool": pool, "grp": grp, "ghost": ghost, "keep": keep, "struct": struct, "stats": stats}
+
+
+def assess(tr, st, preds, scale, status_mode, promo_prob=None, start="196501", structure="pred"):
+    """各対象場所で割り当て→行ごとの結果を返す (model, status_mode ごと)。
+
+    structure='pred' (通常): 場所 t までの情報から予想した枠の表に割り当てる。'actual' (参考): 実際の次場所の枠の並びに割り当てる。
+    """
+    ctx = make_context(tr, st)
+    st_by = ctx["st_by"]
     rows = []
     grp_all = status_groups(tr, status_mode, promo_prob)
+    cols = ["n_basho_id", "rikishi_id", "model", "status", "pred_idx", "act_idx", "pred_slot_order", "n_banzuke_order",
+            "pred_rank_name", "pred_rank_number", "pred_side", "n_rank_name", "n_rank_number", "n_side",
+            "n_division", "n_model_div", "pred_division", "pred_model_div",
+            "division", "class_idx", "pred_cat_level", "pred_key", "act_cat", "act_key", "act_dmin", "act_dmax",
+            "pred_dmin", "pred_dmax", "t_key"]
     for tb, cont in tr[tr.n_basho_id >= start].groupby("n_basho_id"):
         slots = slot_keys(st_by[tb])
         pos = tr.index.get_indexer(cont.index)
@@ -140,37 +192,105 @@ def assess(tr, st, preds, scale, status_mode, promo_prob=None, start="196501"):
         cont["act_dmin"] = cont["n_division"].map(dmm["min"])
         cont["act_dmax"] = cont["n_division"].map(dmm["max"])
         cont["t_key"] = cont["class_idx"] * 10000 + cont["rank_number"].fillna(1).astype(int) * 2 + (cont["side"] == "West").astype(int)
+        g = grp_all[pos]
+        if structure == "pred":
+            tg = prepare_target(tb, cont, g, status_mode, ctx)
+            pool, struct, ghost, keep, g = tg["pool"], tg["struct"], tg["ghost"], tg["keep"], tg["grp"]
+            pdm = struct.groupby("division")["cat_level"].agg(["min", "max"])
+            pool["pred_dmin"] = pool["n_division"].map(pdm["min"])
+            pool["pred_dmax"] = pool["n_division"].map(pdm["max"])
+        else:
+            pool, ghost, keep = cont, np.zeros(len(cont), bool), np.ones(len(cont), bool)
+            pool["pred_dmin"], pool["pred_dmax"] = pool["act_dmin"], pool["act_dmax"]
         for m, p in preds.items():
             if np.isnan(p[pos]).any():
                 continue
+            d = np.r_[p[pos][keep], np.zeros(int(ghost.sum()))]       # 番付外に転落したのに載ると予想した力士 (ghost) は 位置の変化 0 で並べる
             # a 尺度 (モデル区分内) の d は区分をまたぐ移動を持たないので、番付全体の位置 (b) に足して並べる
-            score = cont["pos_b" if scale == "a" else f"pos_{scale}"].to_numpy() + p[pos]
-            g = grp_all[pos]
+            score = pool["pos_b" if scale == "a" else f"pos_{scale}"].to_numpy() + d
             if status_mode != "none":
                 # 横綱・大関群の中は前場所の勝ち星の多い順 (同点は前場所の位置順)。勝ち星を大きな重みにして score に載せる
-                score = np.where(g < 2, cont["wins"].to_numpy() * 1000.0 + cont["pos_c"].to_numpy(), score)
-            order = order_continuing(cont, score, g)
-            res = assign_to_slots(cont, slots, order)
+                score = np.where(g < 2, pool["wins"].to_numpy() * 1000.0 + pool["pos_c"].to_numpy(), score)
+            order = order_continuing(pool, score, g)
+            if structure == "pred":
+                res = assign_to_structure(pool, struct, order)
+                res = res[~res["ghost_flag"]].copy()
+                res["pred_idx"] = np.arange(len(res))
+                res["act_idx"] = res["n_banzuke_order"].rank(method="first").astype(int).to_numpy() - 1
+            else:
+                res = assign_to_slots(pool, slots, order)
             res["model"] = m
             res["status"] = status_mode
-            rows.append(res[["n_basho_id", "rikishi_id", "model", "status", "pred_idx", "act_idx", "pred_slot_order", "n_banzuke_order",
-                             "pred_rank_name", "pred_rank_number", "pred_side", "n_rank_name", "n_rank_number", "n_side",
-                             "n_division", "n_model_div", "pred_division", "pred_model_div",
-                             "division", "class_idx", "pred_cat_level", "pred_key", "act_cat", "act_key", "act_dmin", "act_dmax", "t_key"]])
+            rows.append(res[cols])
     return pd.concat(rows, ignore_index=True)
+
+
+COUNT_COLS = ["Yokozuna", "Ozeki", "Sekiwake", "Komusubi", "Maegashira", "n_Makuuchi", "n_Juryo", "n_Makushita", "n_Sandanme",
+              "n_Jonidan", "n_Jonokuchi"]
+DROP_COLS = ["n_unann_leave", "n_dropoff_pred", "n_ghost", "n_missed"]
+
+
+def slot_count_table(tr, st, status_mode, promo_prob=None, start="196501"):
+    """対象場所ごとに、予想した枠の数 (pred_*) と実際の枠の数 (act_*)、番付外への転落の予想の当たり方を並べた表 (モデルによらないので1場所1行)。"""
+    ctx = make_context(tr, st)
+    grp_all = status_groups(tr, status_mode, promo_prob)
+    rows = []
+    for tb, cont in tr[tr.n_basho_id >= start].groupby("n_basho_id"):
+        g = grp_all[tr.index.get_indexer(cont.index)]
+        tg = prepare_target(tb, cont, g, status_mode, ctx)
+        pc = slot_counts(tg["struct"])
+        ac = slot_counts(ctx["st_by"][tb])
+        row = {"n_basho_id": tb, "status": status_mode, **tg["stats"]}
+        for c in COUNT_COLS:
+            row[f"pred_{c}"] = int(pc.get(c, 0))
+            row[f"act_{c}"] = int(ac.get(c, 0))
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def dropoff_accuracy(tab: pd.DataFrame) -> pd.DataFrame:
+    """番付外への転落 (引退の発表が無いのに次場所に載らない力士) の予想の当たり方。年代ごとの、実際の人数・予想して当たった人数・外れて載った人数・見逃した人数。"""
+    t = tab.drop_duplicates("n_basho_id").copy()
+    t["decade"] = (t.n_basho_id.str[:4].astype(int) // 10 * 10).astype(str) + "s"
+    t["hit"] = t.n_unann_leave - t.n_ghost
+    out = []
+    for dec, g in list(t.groupby("decade")) + [("all", t)]:
+        hit, fp, fn = int(g.hit.sum()), int(g.n_missed.sum()), int(g.n_ghost.sum())
+        out.append({"decade": dec, "n_basho": len(g), "dropped": int(g.n_unann_leave.sum()), "predicted_hit": hit, "predicted_but_stayed": fp,
+                    "missed": fn, "precision": hit / max(hit + fp, 1), "recall": hit / max(hit + fn, 1)})
+    return pd.DataFrame(out)
+
+
+def slot_count_accuracy(tab: pd.DataFrame) -> pd.DataFrame:
+    """枠の数の当たり方: 年代・status ごとに、各枠で 予想=実際 の割合 (exact_*) と 平均絶対誤差 (mae_*)、予想の平均と実際の平均。"""
+    t = tab.copy()
+    t["decade"] = (t.n_basho_id.str[:4].astype(int) // 10 * 10).astype(str) + "s"
+    out = []
+    for key, g in list(t.groupby(["status", "decade"])) + list(t.groupby("status")):
+        st_, dec = key if isinstance(key, tuple) else (key, "all")
+        row = {"status": st_, "decade": dec, "n": len(g)}
+        for c in COUNT_COLS:
+            d = g[f"pred_{c}"] - g[f"act_{c}"]
+            row[f"exact_{c}"] = float((d == 0).mean())
+            row[f"mae_{c}"] = float(d.abs().mean())
+            row[f"pred_mean_{c}"] = float(g[f"pred_{c}"].mean())
+            row[f"act_mean_{c}"] = float(g[f"act_{c}"].mean())
+        out.append(row)
+    return pd.DataFrame(out)
 
 
 def summarize(res: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     r = res.copy()
-    r["err"] = (r.pred_idx - r.act_idx).abs()
-    r["exact_slot"] = (r.pred_slot_order == r.n_banzuke_order).astype(float)
+    r["err"] = (r.pred_cat_level - r.act_cat).abs()          # 半枚単位の位置の差 (それぞれの番付での通し位置)
+    r["exact_slot"] = (r.err == 0).astype(float)                    # 完全一致 = 同じ位置 (±1枠以内の部分集合になるよう、3つの指標を同じ位置の差で測る)
+    r["exact_label"] = (r.pred_key == r.act_key).astype(float)      # 参考: 地位・枚数・東西の呼び名まで同じ
     r["exact_rank"] = ((r.pred_rank_name == r.n_rank_name) & (r.pred_rank_number == r.n_rank_number)).astype(float)
     r["within1"] = (r.err <= 1).astype(float)
     r["decade"] = (r.n_basho_id.str[:4].astype(int) // 10 * 10).astype(str) + "s"
     r["division"] = r.n_division
     r["mdiv"] = r.n_model_div
     g = r.groupby(by)
-    out = g.agg(n=("err", "size"), exact_slot=("exact_slot", "mean"), exact_rank=("exact_rank", "mean"),
+    out = g.agg(n=("err", "size"), exact_slot=("exact_slot", "mean"), exact_rank=("exact_rank", "mean"), exact_label=("exact_label", "mean"),
                 within1=("within1", "mean"), mae=("err", "mean")).reset_index()
     return out
 

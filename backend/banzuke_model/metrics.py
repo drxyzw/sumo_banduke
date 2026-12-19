@@ -68,8 +68,8 @@ def weighted_kappa_tables(res: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """QWK / 線形重み κ。
 
     - whole: 番付全体 (全階級を1つの尺度に載せる)。場所ごとに計算して平均 (mean) と、場所ごとの値の標準偏差。
-    - division: 実際の次場所の階級の力士だけを取り、階級内の相対位置 (階級の先頭スロット=0) で比べる。
-      予測スロットがその階級の外にある場合は、階級の範囲 [先頭, 末尾] にクリップする。
+    - division: 実際の次場所の階級の力士だけを取り、階級内の相対位置 (階級の先頭スロット=0) で比べる。実際の位置は実際の番付の階級、
+      予測の位置は予想した枠の表の同じ階級の中で数える。予測スロットがその階級の外にある場合は、予想した階級の範囲 [先頭, 末尾] にクリップする。
       場所ごとに計算して平均 (mean) と、全場所をまとめた pooled。
     """
     r = res.copy()
@@ -83,7 +83,7 @@ def weighted_kappa_tables(res: pd.DataFrame) -> dict[str, pd.DataFrame]:
     whole["decade"] = decade_of(whole["n_basho_id"])
     # 階級内 (実際の次場所の階級)
     r["a_rel"] = r.act_cat - r.act_dmin
-    r["p_rel"] = r.pred_cat_level.clip(lower=r.act_dmin, upper=r.act_dmax) - r.act_dmin
+    r["p_rel"] = r.pred_cat_level.clip(lower=r.pred_dmin, upper=r.pred_dmax) - r.pred_dmin
     rows = []
     for k, g in r.groupby(keys + ["n_division"]):
         rows.append((*k, qwk_scores(g.a_rel, g.p_rel), lwk_scores(g.a_rel, g.p_rel), len(g)))

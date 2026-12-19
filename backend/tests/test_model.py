@@ -10,6 +10,10 @@ try:
     from banzuke_model.evaluate import slot_keys
     from banzuke_model.positions import add_positions
     from banzuke_model.status import rule_ozeki_demoted, rule_promote_ozeki
+    from banzuke_model.structure import (build_structure, entrants_of, jonokuchi_size, predict_dropoff, quota, sanyaku_counts, sanyaku_rule_choose,
+                                         side_seq)
+    from banzuke_model.evaluate import summarize
+    from banzuke_model.assign import assign_to_structure
     HAVE = True
 except ImportError:  # pragma: no cover
     HAVE = False
@@ -141,3 +145,121 @@ class MetricTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _cont(rows):
+    """rows: (class_idx, wins, rank_number, division) -> 継続者の最小限の DataFrame"""
+    d = pd.DataFrame(rows, columns=["class_idx", "wins", "rank_number", "division"])
+    d["rikishi_id"] = range(1, len(d) + 1)
+    d["n_banzuke_order"] = range(1, len(d) + 1)
+    d["pos_c"] = 0.0
+    d["banzuke_order"] = d["n_banzuke_order"]
+    return d
+
+
+@unittest.skipUnless(HAVE, "pandas/numpy が必要")
+class StructureTest(unittest.TestCase):
+    def test_side_order(self):
+        self.assertEqual(side_seq(3), [(1, "East"), (1, "West"), (2, "East")])
+        self.assertEqual(side_seq(0), [])
+
+    def test_quota_by_era(self):
+        self.assertEqual((quota("196603", "Makuuchi"), quota("196603", "Juryo"), quota("196603", "Makushita")), (40, 36, None))
+        self.assertEqual((quota("196705", "Makuuchi"), quota("196705", "Makushita"), quota("196705", "Sandanme")), (34, 120, 200))
+        self.assertEqual((quota("197011", "Makuuchi"), quota("197011", "Sandanme")), (34, 160))
+        self.assertEqual((quota("197111", "Makuuchi"), quota("197201", "Makuuchi")), (34, 37))     # Wikipedia「番付」: 1972年1月から毎場所変動 (35〜37人)
+        self.assertEqual((quota("197309", "Makuuchi"), quota("197907", "Makuuchi")), (36, 38))
+        self.assertEqual(quota("199101", "Makuuchi"), 40)
+        self.assertEqual((quota("200403", "Makuuchi"), quota("200403", "Juryo")), (42, 28))
+        self.assertEqual(quota("202507", "Sandanme"), 160)
+
+    def test_sanyaku_counts_rules(self):
+        # 横綱1, 大関2(うち1人は陥落), 関脇2(勝ち越し), 小結2(1人勝ち越し)、前頭から大関昇進1
+        rows = [(0, 12, 1, "Makuuchi"), (1, 10, 1, "Makuuchi"), (1, 5, 1, "Makuuchi"),
+                (2, 9, 1, "Makuuchi"), (2, 8, 1, "Makuuchi"), (3, 9, 1, "Makuuchi"), (3, 6, 1, "Makuuchi"), (4, 13, 2, "Makuuchi")]
+        c = _cont(rows)
+        grp = np.array([0, 1, 2, 2, 2, 2, 2, 1])      # 前頭2枚目が大関群へ昇進、大関1人は陥落
+        n = sanyaku_counts(c, grp, "rules")
+        self.assertEqual((n["Yokozuna"], n["Ozeki"]), (1, 2))
+        self.assertEqual(n["Sekiwake"], 3)            # 勝ち越し2 + 陥落1
+        self.assertEqual(n["Komusubi"], 2)
+        n0 = sanyaku_counts(c, np.full(len(c), 2), "none", ((99, 12, 4), "const2"))   # 地位ルール無し: 昇進・陥落は考えず、いまの人数
+        self.assertEqual((n0["Yokozuna"], n0["Ozeki"], n0["Sekiwake"]), (1, 2, 3))   # 前頭2枚目の12勝以上が関脇の枠を押し上げる
+
+    def _struct(self, basho="200501"):
+        n_cont = 700
+        cont = pd.DataFrame({"class_idx": [4] * n_cont, "wins": 7, "rank_number": 1, "division": "Sandanme"})
+        cont["rikishi_id"] = range(1, n_cont + 1)
+        ent = pd.DataFrame({"rikishi_id": [9001, 9002], "division": ["Jonokuchi", "Jonokuchi"], "banzuke_order": [9, 10],
+                            "from_top": [0, 1], "from_bottom": [1, 0]})
+        hist = pd.DataFrame({"jk": [], "rest": [], "ent": [], "start": []}, index=pd.Index([], dtype=str))
+        return cont, build_structure(basho, {}, cont, np.full(n_cont, 2), "none", ent, hist), ent
+
+    def test_build_structure_counts_and_order(self):
+        cont, s, ent = self._struct()
+        self.assertEqual(len(s), len(cont) + len(ent))                       # 枠の総数 = 継続者 + 新しく載る力士
+        mk = s[s.division == "Makuuchi"]
+        self.assertEqual(len(mk), 42)                                         # 2005年の幕内定員
+        self.assertEqual(int((s.division == "Juryo").sum()), 28)
+        self.assertEqual(int((s.division == "Makushita").sum()), 120)
+        self.assertEqual(int((s.division == "Sandanme").sum()), 200)
+        self.assertEqual(s.banzuke_order.tolist(), list(range(1, len(s) + 1)))
+        m = s[s.rank_name == "Maegashira"]
+        self.assertEqual((m.rank_number.iloc[0], m.side.iloc[0], m.side.iloc[1]), (1, "East", "West"))    # 東が先
+        self.assertEqual(len(m), 42 - 2 - 2)                                  # 全員前頭の継続者なので 横綱・大関 0、関脇・小結 2+2
+        # 新弟子は序ノ口の一番下に置かれる
+        jk = s[s.division == "Jonokuchi"]
+        self.assertEqual(jk.rikishi_id.iloc[-1], 9002)
+        self.assertEqual(jk.rikishi_id.iloc[-2], 9001)
+
+    def test_assign_skips_entrant_slots(self):
+        cont, s, ent = self._struct()
+        from banzuke_model.evaluate import slot_keys
+        s = slot_keys(s)
+        cont = cont.assign(n_banzuke_order=range(1, len(cont) + 1), pos_c=0.0)
+        res = assign_to_structure(cont, s, np.arange(len(cont)))
+        self.assertEqual(len(res), len(cont))
+        self.assertFalse(set(res.pred_slot_order) & set(s[s.rikishi_id.notna()].banzuke_order))
+
+    def test_jonokuchi_size_is_clipped(self):
+        h = pd.DataFrame({"jk": [10] * 30, "rest": [100] * 30, "ent": [5] * 30, "start": [10] * 30}, index=[f"{1990 + i // 6}{(i % 6) * 2 + 1:02d}" for i in range(30)])
+        v = jonokuchi_size(h, "199911", rest=50, ent=5, start=10)
+        self.assertTrue(5 <= v <= 50)
+        self.assertEqual(jonokuchi_size(h.iloc[:3], "199911", 100, 20, 40), 50)    # 履歴不足: 20 + 0.75*40
+
+
+@unittest.skipUnless(HAVE, "pandas/numpy が必要")
+class DropoffAndMetricTest(unittest.TestCase):
+    def test_dropoff_rule_uses_only_past_and_excludes_announced(self):
+        hist = pd.DataFrame({"basho_id": ["199001", "199003", "199005"], "key": ["Jonokuchi|0"] * 3, "n": [20, 20, 20], "k": [12, 12, 12]})
+        rows = pd.DataFrame({"division": ["Jonokuchi", "Jonokuchi", "Sandanme"], "played": [0, 7, 0], "retire_known": [0, 0, 0]})
+        self.assertEqual(predict_dropoff(rows, hist, "199007").tolist(), [True, False, False])      # 序ノ口で全休 → 転落と予想
+        self.assertEqual(predict_dropoff(rows, hist, "199003").tolist(), [False, False, False])      # 過去の人数が足りない (1場所 20人 < 30)
+        rows["retire_known"] = [1, 0, 0]
+        self.assertEqual(predict_dropoff(rows, hist, "199007").tolist(), [False, False, False])      # 引退が公表済みの力士は別扱い
+
+    def test_sanyaku_rule_choice_is_walk_forward(self):
+        idx = [f"19{70 + i // 6:02d}{(i % 6) * 2 + 1:02d}" for i in range(40)]
+        cols = {"s_kk": 0, "k_kk": 0, "dem": 0, "act_S": 2, "act_K": 2}
+        h = pd.DataFrame([{**cols} for _ in idx], index=idx)
+        for kt in (10, 11, 12):
+            h[f"k{kt}"] = 0
+        for mt in (11, 12, 13):
+            for mr in (3, 4, 6):
+                h[f"m{mt}_{mr}"] = 0
+        self.assertEqual(sanyaku_rule_choose(h, "197001")[1], "const2")             # 履歴不足
+        self.assertEqual(sanyaku_rule_choose(h, idx[-1])[1], "const2")
+        h.loc[idx[30:], ["s_kk", "act_S"]] = [3, 3]                                  # 後半だけ 関脇が3枠になる場合: 前半だけ見て選ぶ時は影響しない
+        sc_before, _ = sanyaku_rule_choose(h, idx[30])
+        self.assertEqual(sc_before, (99, 99, 3))
+
+    def test_exact_is_subset_of_within1(self):
+        rng = np.random.RandomState(0)
+        n = 500
+        act = rng.randint(0, 50, n)
+        r = pd.DataFrame({"n_basho_id": "200001", "model": "m", "status": "rules", "act_cat": act, "pred_cat_level": act + rng.randint(-3, 4, n),
+                          "act_key": act * 2, "pred_key": act * 2 + 1, "pred_rank_name": "Maegashira", "n_rank_name": "Maegashira",
+                          "pred_rank_number": 1, "n_rank_number": 1, "n_division": "Makuuchi", "n_model_div": "SKM"})
+        s = summarize(r, ["model"]).iloc[0]
+        self.assertLessEqual(s.exact_slot, s.within1)
+        self.assertAlmostEqual(s.exact_slot, float((r.act_cat == r.pred_cat_level).mean()))

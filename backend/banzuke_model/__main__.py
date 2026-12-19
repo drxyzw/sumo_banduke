@@ -44,6 +44,9 @@ def main():
     p.add_argument("--start", default="196501")
     p.add_argument("--tag", default="main")
     p.add_argument("--n-jobs", type=int, default=None, help="LightGBM/RF のスレッド数 (既定: モデル 3、昇進分類器 4)")
+    p.add_argument("--preds-tag", default=None, help="evaluate --from-preds: preds を読むタグ (省略時は --tag)")
+    p.add_argument("--jk0-unknown", action="store_true", help="感度分析: 序ノ口で取組0番の引退者を「引退の知らせなし」として扱う (番付外転落の予想規則で予想する)")
+    p.add_argument("--from-preds", action="store_true", help="evaluate: 学習をやり直さず、保存済みの preds_{tag}.npz から評価の集計だけやり直す (枠の予想の変更後など)")
     p.add_argument("--no-hositori", action="store_true", help="export-dashboard: 漢字シコ名と部屋 (sumo-hositori 由来) を入れない")
     p.add_argument("--out", default=str(BACKEND.parent / "frontend" / "data"), help="export-dashboard の出力先")
     a = p.parse_args()
@@ -76,17 +79,33 @@ def main():
     elif a.cmd == "evaluate":
         from .evaluate import assess, promo_predictions, run_predictions, spearman_by, summarize
         names = a.models.split(",")
-        preds = run_predictions(tr, a.scale, names, a.start, a.window or None)
-        tr2, probs = promo_predictions(tr, a.start)
         import numpy as np
+        if a.from_preds:
+            z = np.load(OUT / f"preds_{a.preds_tag or a.tag}.npz")
+            assert int(z["_n_rows"]) == len(tr) and (z["_rikishi_id"] == tr["rikishi_id"].to_numpy()).all(), "preds が transitions.pkl と一致しない"
+            preds = {k: z[k] for k in z.files if not k.startswith("_")}
+        else:
+            preds = run_predictions(tr, a.scale, names, a.start, a.window or None)
+        tr2, probs = promo_predictions(tr, a.start)
+        if a.jk0_unknown:
+            m0 = (st.division == "Jonokuchi") & (st.played == 0) & (st.retire_known == 1)
+            print("jk0-unknown: 序ノ口0番の引退者", int(m0.sum()), "人を引退の知らせなしに変更", flush=True)
+            st = st.copy(); st.loc[m0, "retire_known"] = 0
         # κ などを再学習なしで計算するために予測 d を保存。行の対応を確かめられるようにキー (rikishi_id, 対象場所) と行数も入れる
-        np.savez_compressed(OUT / f"preds_{a.tag}.npz", **preds, _rikishi_id=tr["rikishi_id"].to_numpy(),
-                            _n_basho_id=tr["n_basho_id"].to_numpy().astype(str), _n_rows=np.array(len(tr)))
+        if not a.from_preds:
+            np.savez_compressed(OUT / f"preds_{a.tag}.npz", **preds, _rikishi_id=tr["rikishi_id"].to_numpy(),
+                                _n_basho_id=tr["n_basho_id"].to_numpy().astype(str), _n_rows=np.array(len(tr)))
         res = []
         for mode in a.status.split(","):
             res.append(assess(tr2, st, preds, a.scale, mode, probs, a.start))
         res = pd.concat(res, ignore_index=True)
         res.to_pickle(OUT / f"assess_{a.tag}.pkl")
+        # 枠の数の予想の当たり方 (モデルによらないので status ごとに1回)。参考: 実際の次場所の枠に入れる評価 (次場所の番付を見ないと分からない情報を使うので甘い)
+        from .evaluate import dropoff_accuracy, slot_count_accuracy, slot_count_table
+        cnt = pd.concat([slot_count_table(tr2, st, mode, probs, a.start) for mode in a.status.split(",")], ignore_index=True)
+        cnt.to_csv(OUT / f"slotcounts_{a.tag}.csv", index=False)
+        dropoff_accuracy(cnt[cnt.status == cnt.status.iloc[0]]).to_csv(OUT / f"dropoff_accuracy_{a.tag}.csv", index=False)
+        slot_count_accuracy(cnt).to_csv(OUT / f"slotcount_accuracy_{a.tag}.csv", index=False)
         # d の MAE (予測そのものの精度。a 尺度は同じ区分に留まる行のみ)
         y = {s: tr[f"d_{s}"].to_numpy() for s in ("a", "b", "c")}
         mae = []
@@ -103,7 +122,14 @@ def main():
             summarize(res, by).to_csv(OUT / f"summary_{a.tag}_{key}.csv", index=False)
         spearman_by(res, ["model", "status", "division"]).to_csv(OUT / f"spearman_{a.tag}_division.csv", index=False)
         spearman_by(res, ["model", "status", "decade", "division"]).to_csv(OUT / f"spearman_{a.tag}_decade_division.csv", index=False)
-        print(summarize(res, ["model", "status"]).round(3).to_string())
+        print(summarize(res, ["model", "status"]).round(3).to_string(), flush=True)
+        # 参考: 実際の次場所の枠の並びに入れる評価 (次場所の番付を見ないと分からない情報を使うので甘い)。メモリを抑えるため、集計のあとで rules だけ
+        del res
+        ref = assess(tr2, st, preds, a.scale, "rules", probs, a.start, structure="actual")
+        summarize(ref, ["model", "status"]).to_csv(OUT / f"summary_{a.tag}_ref_actual_overall.csv", index=False)
+        summarize(ref, ["model", "status", "division"]).to_csv(OUT / f"summary_{a.tag}_ref_actual_division.csv", index=False)
+        summarize(ref, ["model", "status", "mdiv"]).to_csv(OUT / f"summary_{a.tag}_ref_actual_mdiv.csv", index=False)
+        del ref
     elif a.cmd == "kappa":
         import numpy as np
         from .evaluate import assess

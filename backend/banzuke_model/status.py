@@ -89,3 +89,14 @@ class PromoClassifier:
         if self.m is None:
             return np.full(len(X), self.const)
         return self.m.predict_proba(X[PROMO_FEATURES])[:, 1]
+
+
+def rule_groups(tr: pd.DataFrame) -> np.ndarray:
+    """地位ルール (rules) による順位群: 0=横綱群, 1=大関群 (陥落者を除き昇進者を含む), 2=その他。"""
+    cls = tr["class_idx"].to_numpy()
+    grp = np.full(len(tr), 2)
+    grp[cls == 0] = 0
+    grp[(cls == 1) & ~rule_ozeki_demoted(tr).to_numpy()] = 1
+    grp[rule_promote_yokozuna(tr).to_numpy() & (cls == 1)] = 0
+    grp[rule_promote_ozeki(tr).to_numpy() & (cls >= 2) & (cls <= 4)] = 1
+    return grp

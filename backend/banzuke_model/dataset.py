@@ -1,4 +1,7 @@
-"""遷移データセット: 1行 = 1力士の「場所 t -> 場所 t+1」。特徴量は場所 t の終了時点で分かる情報だけ。
+"""遷移データセット: 1行 = 1力士の「場所 t -> 場所 t+1」。特徴量は場所 t の終了時点で分かる情報と、
+次場所の番付が発表される前に公表されている情報 (各段の定員の変更、引退した力士の集合) だけ。
+次場所の番付から取ってよいのは「載らなくなる力士 (引退) の集合」(n_leave_div, n_leave_mdiv, 昇進分類器の n_O_t / n_Y_t) と、
+定員表から決まる定員の変化 (d_cap) だけで、次場所の各段の人数・横綱〜小結の枠の数・張出などは特徴量に使わない。
 
 - 有効な場所の並び (basho.has_data=1) で隣り合う場所を t, t+1 とする。中止場所 (201103, 202005) は
   列に入らないので 201101->201105, 202003->202007 は連続した遷移として扱われる。
@@ -19,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from .positions import add_positions
+from .structure import quota
 
 EXCLUDED_T: set[str] = set()   # 除外する t (現在は無し。201105 は除外しない)
 KOSHO_START, KOSHO_END = "197201", "200311"      # 公傷制度の期間 (大関は 198305 から)
@@ -31,7 +35,7 @@ def load_states(db: Path, raw: Path) -> pd.DataFrame:
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     bz = pd.read_sql("SELECT * FROM banzuke", con)
     basho = pd.read_sql("SELECT basho_id FROM basho WHERE has_data=1 ORDER BY basho_id", con)
-    master = pd.read_sql("SELECT rikishi_id, birth_date, debut FROM rikishi", con)
+    master = pd.read_sql("SELECT rikishi_id, birth_date, debut, intai FROM rikishi", con)
     con.close()
     seq = basho["basho_id"].tolist()
     bz = bz[bz.basho_id.isin(seq)].copy()
@@ -83,7 +87,7 @@ def load_states(db: Path, raw: Path) -> pd.DataFrame:
     d = bz.debut.where(bz.debut.fillna("").str.fullmatch(r"\d{6}"))
     bz["career_basho"] = ((bz.year * 12 + bz.month) - (d.str[:4].astype(float) * 12 + d.str[4:].astype(float))) / 2
     bz["n_seen"] = bz.sort_values("bidx").groupby("rikishi_id").cumcount() + 1  # 1958以降に載った回数 (左側打ち切り)
-    bz = bz.drop(columns=["birth_date", "debut"])
+    bz = bz.drop(columns=["birth_date", "debut"])      # intai (引退日) は retire_known の計算 (build_transitions) まで残す
 
     # 過去の場所 (直近1〜2場所と、連続する直前場所のみ。間が空いたら NaN)
     base = bz[["rikishi_id", "bidx", "division", "model_div", "class_idx", "rank_number", "pos_b", "pos_c", "wins", "losses",
@@ -118,15 +122,19 @@ def load_states(db: Path, raw: Path) -> pd.DataFrame:
 
 
 def add_context(bz: pd.DataFrame, next_present: pd.Series) -> pd.DataFrame:
-    """場所 t の区分に関する文脈特徴。next_present: 各行が t+1 にも載っているか (bool)。"""
+    """場所 t の区分に関する文脈特徴。next_present: 各行が t+1 にも載っているか (bool)。
+
+    n_leave_div / n_leave_mdiv は「次場所の番付の前に引退が公表されている力士」(retire_known) の数だけを数える。
+    番付外への転落 (引退の発表が無いまま次場所に載らない力士) は番付編成での決定なので数えない。
+    """
     bz = bz.copy()
     bz["has_next"] = next_present.values
     g = bz.groupby(["bidx", "division"])
     bz["n_div_t"] = g["rikishi_id"].transform("size")
-    bz["n_leave_div"] = g["has_next"].transform(lambda s: (~s).sum())
+    bz["n_leave_div"] = g["retire_known"].transform("sum")
     gm = bz.groupby(["bidx", "model_div"])
     bz["n_mdiv_t"] = gm["rikishi_id"].transform("size")
-    bz["n_leave_mdiv"] = gm["has_next"].transform(lambda s: (~s).sum())
+    bz["n_leave_mdiv"] = gm["retire_known"].transform("sum")
     # 下の階級の上位10レベルで好成績 (勝ち越し幅が大きい) の人数 = 昇進圧力
     strong = (bz.net >= (0.35 * bz.sched).round()) & (bz.wins > bz.losses)
     top = bz.groupby(["bidx", "division"])["pos_b"].transform(lambda s: s.rank(method="dense", ascending=False)) <= 20  # 上位10枚=20枠
@@ -150,13 +158,23 @@ def build_transitions(db: Path, raw: Path):
     last = st.bidx.max()
     st = st.merge(nx, on=["rikishi_id", "bidx"], how="left")
     has_next = st.n_basho_id.notna()
+    # 次の場所の番付が発表される前に引退が分かっている力士: 引退日 (intai) が次場所の初日の月より前。
+    # 引退日は月初に丸められており、次場所と同じ月の引退は番付の発表後かもしれないので「公表済み」とは数えない。
+    seq_ids = sorted(st.basho_id.unique())
+    nxt_of = dict(zip(seq_ids[:-1], seq_ids[1:]))
+    nb_start = pd.to_datetime(st.basho_id.map(nxt_of).fillna("999912") + "01", format="%Y%m%d", errors="coerce")
+    st["leaver"] = (~has_next) & (st.bidx < last)
+    st["retire_known"] = (st["leaver"] & (pd.to_datetime(st["intai"], errors="coerce") < nb_start)).astype(int)
+    st = st.drop(columns=["intai"])
     st = add_context(st, has_next | (st.bidx == last))
-    # 次場所の区分の人数 (オラクル): 区分 -> 人数
-    cap_next = st.groupby(["bidx", "division"]).size().rename("cap_t").reset_index()
-    cap_next["bidx"] = cap_next["bidx"] - 1
-    cap_next = cap_next.rename(columns={"cap_t": "n_div_next"})
-    st = st.merge(cap_next, on=["bidx", "division"], how="left")
-    st["d_cap"] = st["n_div_next"] - st["n_div_t"]
+    # 次場所の定員の変化 (定員は事前に発表されるので使える): 場所 t の段の定員 → 次場所の定員。定員が一定でない段・時期は 0
+    seq = sorted(st.basho_id.unique())
+    nxt_id = dict(zip(seq[:-1], seq[1:]))
+    qd = []
+    for (b, d) in st[["basho_id", "division"]].drop_duplicates().itertuples(index=False):
+        q0, q1 = quota(b, d), quota(nxt_id.get(b, b), d)
+        qd.append((b, d, (q1 - q0) if (q0 is not None and q1 is not None) else 0))
+    st = st.merge(pd.DataFrame(qd, columns=["basho_id", "division", "d_cap"]), on=["basho_id", "division"], how="left")
 
     trans = st[has_next & ~st.basho_id.isin(EXCLUDED_T)].copy()
     for s in ("a", "b", "c"):
@@ -177,6 +195,8 @@ def build_transitions(db: Path, raw: Path):
         "continuing (t and t+1)": int(has_next.sum()),
         "dataset rows": int(len(trans)),
         "leaving (in t, not in t+1)": int(((~has_next) & (st.bidx < last)).sum()),
+        "  of which retirement known before the t+1 banzuke (intai earlier than t+1 basho month)": int(st.retire_known.sum()),
+        "  of which not announced (dropped off the banzuke / retired later)": int((st.leaver & (st.retire_known == 0)).sum()),
         "entering rows (in t+1, not in t)": int(len(new_rows)),
         "  of which tsukedashi": int((new_rows.tsukedashi == 1).sum()),
         "  of which re-entering (appeared earlier)": int((new_rows.bidx > new_rows.rikishi_id.map(first_seen)).sum()),
