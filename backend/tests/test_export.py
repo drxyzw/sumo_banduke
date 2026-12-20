@@ -20,7 +20,7 @@ class ExportTest(unittest.TestCase):
 
     def test_metrics_schema(self):
         rows = list(csv.DictReader((DATA / "metrics.csv").open(encoding="utf-8")))
-        self.assertEqual(list(rows[0].keys()), ["config", "model", "division", "decade", "n", "exact", "w1", "mae", "qwk", "lwk", "k_div", "k_stat"])
+        self.assertEqual(list(rows[0].keys()), ["config", "model", "division", "decade", "n", "exact", "w1", "mae", "qwk", "lwk", "k_div"])
         self.assertEqual({r["config"] for r in rows}, {"all", "r10"})
         self.assertTrue(MODELS >= {r["model"] for r in rows})
         main = [r for r in rows if r["config"] == "all"]

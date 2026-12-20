@@ -26,7 +26,6 @@ export const METRICS = [
   {id: "mae", ja: "平均のずれ (枠)", fmt: ".2f", better: "low"},
   {id: "qwk", ja: "段内の順位の一致度 (ずれが大きいほど重く減点)", fmt: ".3f", better: "high"},
   {id: "k_div", ja: "昇降の一致度 (昇進/同じ/陥落)", fmt: ".3f", better: "high"},
-  {id: "k_stat", ja: "関取の地位の一致度 (横綱〜十両〜幕下以下)", fmt: ".3f", better: "high"}
 ];
 export const metricById = Object.fromEntries(METRICS.map(m => [m.id, m]));
 

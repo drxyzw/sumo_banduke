@@ -68,17 +68,12 @@ def metric_rows(res: pd.DataFrame, config: str) -> list[dict]:
     # 昇降の κ (場所 t の階級別)
     m = movement_categories(t_res)
     m["decade"] = decade_of(m["n_basho_id"])
-    sek = m[m.division.isin(["Makuuchi", "Juryo"])]
     for (model), g in m.groupby("model"):
-        gs = sek[sek.model == model]
         for div in DIVS + ["all"]:
             gd = g if div == "all" else g[g.division == div]
-            gsd = gs if div == "all" else gs[gs.division == div]
             for dec in sorted(set(g.decade)) + ["all"]:
                 gg = gd if dec == "all" else gd[gd.decade == dec]
-                ss = gsd if dec == "all" else gsd[gsd.decade == dec]
-                put(model, div, dec, k_div=_r(kappa_unweighted(gg.div_act, gg.div_pred)) if len(gg) > 1 else None,
-                    k_stat=_r(kappa_unweighted(ss.st_act, ss.st_pred)) if len(ss) > 1 else None)
+                put(model, div, dec, k_div=_r(kappa_unweighted(gg.div_act, gg.div_pred)) if len(gg) > 1 else None)
     return list(out.values())
 
 
@@ -244,10 +239,10 @@ def export_dashboard(out: Path, model_dir: Path, db: Path, log=print, use_hosito
             # 枠の数 (横綱〜小結の数、各段の人数) の予想の当たり方
             cnt_acc = slot_count_accuracy(slot_count_table(tr, st, "rules", None, START))
         del res
-    pd.DataFrame(metrics)[["config", "model", "division", "decade", "n", "exact", "w1", "mae", "qwk", "lwk", "k_div", "k_stat"]] \
+    pd.DataFrame(metrics)[["config", "model", "division", "decade", "n", "exact", "w1", "mae", "qwk", "lwk", "k_div"]] \
         .to_csv(out / "metrics.csv", index=False, float_format="%.4g")
     pd.DataFrame(timeline).to_csv(out / "timeline.csv", index=False)
-    pd.DataFrame(ref_rows)[["model", "n", "exact", "w1", "mae", "qwk", "lwk", "k_div", "k_stat"]].to_csv(out / "ref_actual_structure.csv", index=False, float_format="%.4g")
+    pd.DataFrame(ref_rows)[["model", "n", "exact", "w1", "mae", "qwk", "lwk", "k_div"]].to_csv(out / "ref_actual_structure.csv", index=False, float_format="%.4g")
     cnt_acc.to_csv(out / "slotcounts.csv", index=False, float_format="%.4g")
     sl = pd.DataFrame(json.loads((model_dir / "era_slopes.json").read_text()))[["window", "region", "n", "half_ranks_per_net_win", "se"]]
     sl.to_csv(out / "slopes.csv", index=False)
