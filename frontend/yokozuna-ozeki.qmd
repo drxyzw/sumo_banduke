@@ -61,20 +61,19 @@ html`<div class="note"><b>結果</b>: 規則Aでは横綱 ${ov("Yokozuna", "A").
 (昇進したばかりの力士の位置は、この検定の対象外です。新横綱を最下位にする条件は、検定には効きません。)</div>`
 ```
 
-### 規則Aが外れた場所と、規則Cで外れた場所
+規則Aに条件を足した理由は、次の2つです。
+
+- **優勝**: 同じ勝ち星で、前場所の位置が下だった優勝者が上になった例があります (横綱は2001年3月、2009年3月・11月、大関は2002年3月、2021年7月)。
+- **全休**: 2019年1月は、0勝5敗10休の稀勢の里が、全休の白鵬・鶴竜より上になりました。
+
+### 規則Cが外れた場所
 
 ```{ojs}
-excRows = status.order_exceptions.filter(e => e.rule === "A").map(e => ({...e, c: !status.order_exceptions.some(x => x.rule === "C" && x.group === e.group && x.basho === e.basho)}))
 excC = status.order_exceptions.filter(e => e.rule === "C")
-html`<table class="tbl"><thead><tr><th>場所</th><th>地位</th><th>前場所の勝ち星</th><th>規則Aの予想順</th><th>実際の順</th><th>規則C</th></tr></thead><tbody>
-${excRows.map(e => `<tr><td style="white-space:nowrap">${bashoJa(e.basho)}</td><td style="white-space:nowrap">${e.group === "Yokozuna" ? "横綱" : "大関"}</td><td>${Object.entries(e.wins).map(([k, v]) => `${k} ${v}`).join("、")}</td><td>${e.pred.join(" → ")}</td><td>${e.actual.join(" → ")}</td><td style="white-space:nowrap">${e.c ? "一致" : "外れ"}</td></tr>`).join("")}
-</tbody></table>
-${excC.length ? `<p>規則Cが外れた場所: ${excC.map(e => `${bashoJa(e.basho)} ${e.group === "Yokozuna" ? "横綱" : "大関"} (予想 ${e.pred.join(" → ")}、実際 ${e.actual.join(" → ")})`).join("、")}。</p>` : ""}`
+html`<table class="tbl"><thead><tr><th>場所</th><th>地位</th><th>前場所の勝ち星</th><th>規則Cの予想順</th><th>実際の順</th></tr></thead><tbody>
+${excC.map(e => `<tr><td style="white-space:nowrap">${bashoJa(e.basho)}</td><td style="white-space:nowrap">${e.group === "Yokozuna" ? "横綱" : "大関"}</td><td>${Object.entries(e.wins).map(([k, v]) => `${k} ${v}`).join("、")}</td><td>${e.pred.join(" → ")}</td><td>${e.actual.join(" → ")}</td></tr>`).join("")}
+</tbody></table>`
 ```
-
-規則Aの横綱の例外は、14勝同士の同点で優勝者が上になったもの (2001年3月、2009年3月・11月) と、3人とも0勝だった2019年1月 (稀勢の里は0勝5敗10休、白鵬・鶴竜は全休) です。
-2019年1月は、出場して負けた稀勢の里が全休の2人より上に載りました。規則Cはこれらすべてを説明します (優勝を同点の決め手にし、全休は下にするため)。
-大関の例外のうち、2002年3月と2021年7月は同点の13勝・12勝で優勝者が上に載った場合で規則Cでも説明でき、1958年7月 (年6場所制の初期) だけが規則Cでも外れます。
 
 ## 大関の角番ルール
 
