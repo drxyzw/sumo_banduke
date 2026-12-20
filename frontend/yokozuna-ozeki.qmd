@@ -36,7 +36,7 @@ Plot.plot({
   width: Math.min(width, 1000), height: 380, marginLeft: 50,
   x: {label: null, tickFormat: decJa, domain: ["1950s", ...DECADES]}, fx: {label: null},
   y: {label: "序列が完全に一致した場所の割合", domain: [0.8, 1.005], tickFormat: "%", grid: true},
-  color: {domain: Object.values(ruleNames), range: ["#0072B2", "#E69F00", "#D55E00"], legend: true},
+  color: {domain: Object.values(ruleNames), range: ["#0072B2", "#E69F00", "#009E73"], legend: true},
   marks: [
     // 重なっても見えるように、採用した規則Cは太い線・大きい丸、A と B は細い線・小さい丸にして C の下に敷く
     Plot.line(ohRows.filter(d => d.v !== "C"), {fx: "group", x: "decade", y: "exact_order_rate", stroke: "rule", strokeWidth: 1.5, strokeDasharray: "5 3"}),
