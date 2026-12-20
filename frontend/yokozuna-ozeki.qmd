@@ -53,7 +53,7 @@ Plot.plot({
 ov = (g, v) => oh[`${g}_${v}`].overall
 missC = g => ov(g, "C").basho - Math.round(ov(g, "C").exact_order_rate * ov(g, "C").basho)
 html`<div class="note"><b>結果</b>: 規則Aでは横綱 ${ov("Yokozuna", "A").basho}場所のうち ${pct(ov("Yokozuna", "A").exact_order_rate)}、大関 ${ov("Ozeki", "A").basho}場所のうち ${pct(ov("Ozeki", "A").exact_order_rate)} で序列が実際と完全に一致しました。
-1960〜90年代はほぼ100%で、例外は2000年代以降に集中します。同点のときに優勝者を上にする規則Bは、2000年代以降の同点は直しますが、それ以前の同点では外れるため全体では規則Aより低く
+1960〜90年代は横綱・大関とも100%で、外れは1958年7月の大関を除くと、すべて2000年以降です。同点のときに優勝者を上にする規則Bは、2000年代以降の同点は直しますが、それ以前の同点では外れるため全体では規則Aより低く
 (横綱 ${pct(ov("Yokozuna", "B").exact_order_rate)})、<b>同点時の扱いにも時代差がある</b>ことが分かります。
 <b>採用した規則C</b>は、横綱 ${ov("Yokozuna", "C").basho}場所のうち外れ ${missC("Yokozuna")} 場所 (${pct(ov("Yokozuna", "C").exact_order_rate)})、大関 ${ov("Ozeki", "C").basho}場所のうち外れ ${missC("Ozeki")} 場所 (${pct(ov("Ozeki", "C").exact_order_rate)}) です。
 ただし規則Cは、この同じデータの例外を見ながら決めたので、<b>この一致率は当てはまりの良さであって、将来の予想の確かさではありません</b>。
