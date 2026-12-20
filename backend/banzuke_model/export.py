@@ -192,9 +192,20 @@ def status_payload(tr: pd.DataFrame, st: pd.DataFrame, model_dir: Path, kanji: d
 
     def nm(b, r):
         return names.get((b, int(r)), str(r))
+    by_target = tr[tr.class_idx <= 1].set_index(["n_basho_id", "rikishi_id"])
+
+    def detail(e):
+        """外れた場所の力士ごとの内訳 (実際の順): 前場所の地位・成績と、次場所の実際の地位。地位は [枚数, 東西]。"""
+        out = []
+        for r in e["actual_order"]:
+            x = by_target.loc[(e["target_basho"], r)]
+            out.append({"name": nm(e["target_basho"], r), "from": [int(x["rank_number"]), x["side"]], "to": [int(x["n_rank_number"]), x["n_side"]],
+                        "wins": int(x["wins"]), "losses": int(x["losses"]), "absences": int(x["absences"]), "draws": int(x["draws"])})
+        return out
     exc = [{"rule": e["rule"], "group": e["group"], "basho": e["target_basho"],
             "pred": [nm(e["target_basho"], r) for r in e["predicted_order"]], "actual": [nm(e["target_basho"], r) for r in e["actual_order"]],
-            "wins": {nm(e["target_basho"], r): w for r, w in e["wins_t"].items()}} for e in hyp["exceptions"]]
+            "wins": {nm(e["target_basho"], r): w for r, w in e["wins_t"].items()},
+            "detail": detail(e)} for e in hyp["exceptions"]]
     order = {k: hyp[k] for k in ("Yokozuna_A", "Yokozuna_B", "Yokozuna_C", "Ozeki_A", "Ozeki_B", "Ozeki_C")}
     # 角番ルールの混同行列 (年代別、真陰性も入れる)
     o = tr[tr.class_idx == 1].copy()

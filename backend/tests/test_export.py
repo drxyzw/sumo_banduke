@@ -64,6 +64,9 @@ class ExportTest(unittest.TestCase):
             self.assertIn(k, s["order_hypothesis"])
             self.assertEqual(s["order_hypothesis"][k]["by_decade"][-1]["decade"][-1], "s")
         self.assertTrue({e["rule"] for e in s["order_exceptions"]} <= {"A", "B", "C"})
+        for e in s["order_exceptions"]:          # 力士ごとの内訳は実際の順に並び、勝ち星が wins と一致する
+            self.assertEqual([d["name"] for d in e["detail"]], e["actual"])
+            self.assertEqual({d["name"]: d["wins"] for d in e["detail"]}, e["wins"])
         self.assertEqual(s["kadoban"][-1]["decade"], "all")
         m = json.loads((DATA / "meta.json").read_text(encoding="utf-8"))
         self.assertGreater(m["evaluated_rows"], 200_000)

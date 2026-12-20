@@ -70,9 +70,12 @@ html`<div class="note"><b>結果</b>: 規則Aでは横綱 ${ov("Yokozuna", "A").
 
 ```{ojs}
 excC = status.order_exceptions.filter(e => e.rule === "C")
-html`<table class="tbl"><thead><tr><th>場所</th><th>地位</th><th>前場所の勝ち星</th><th>規則Cの予想順</th><th>実際の順</th></tr></thead><tbody>
-${excC.map(e => `<tr><td style="white-space:nowrap">${bashoJa(e.basho)}</td><td style="white-space:nowrap">${e.group === "Yokozuna" ? "横綱" : "大関"}</td><td>${Object.entries(e.wins).map(([k, v]) => `${k} ${v}`).join("、")}</td><td>${e.pred.join(" → ")}</td><td>${e.actual.join(" → ")}</td></tr>`).join("")}
-</tbody></table>`
+rankJa = (group, [num, side]) => `${side === "East" ? "東" : "西"}${group === "Yokozuna" ? "横綱" : "大関"}${num}枚目`
+recJa = d => `${d.wins}勝${d.losses}敗${d.draws ? `${d.draws}分` : ""}${d.absences ? `${d.absences}休` : ""}`
+html`<div>${excC.map(e => `<p><b>${bashoJa(e.basho)}の${e.group === "Yokozuna" ? "横綱" : "大関"}</b></p>
+<table class="tbl"><thead><tr><th>力士</th><th>前場所の地位</th><th>前場所の成績</th><th>規則Cの予想順</th><th>実際の順</th><th>実際の地位</th></tr></thead><tbody>
+${e.detail.map((d, i) => `<tr><td>${d.name}</td><td>${rankJa(e.group, d.from)}</td><td>${recJa(d)}</td><td>${e.pred.indexOf(d.name) + 1}番目</td><td>${i + 1}番目</td><td>${rankJa(e.group, d.to)}</td></tr>`).join("")}
+</tbody></table>`).join("")}</div>`
 ```
 
 ## 大関の角番ルール
