@@ -195,7 +195,7 @@ def status_payload(tr: pd.DataFrame, st: pd.DataFrame, model_dir: Path, kanji: d
     exc = [{"rule": e["rule"], "group": e["group"], "basho": e["target_basho"],
             "pred": [nm(e["target_basho"], r) for r in e["predicted_order"]], "actual": [nm(e["target_basho"], r) for r in e["actual_order"]],
             "wins": {nm(e["target_basho"], r): w for r, w in e["wins_t"].items()}} for e in hyp["exceptions"]]
-    order = {k: hyp[k] for k in ("Yokozuna_A", "Yokozuna_B", "Ozeki_A", "Ozeki_B")}
+    order = {k: hyp[k] for k in ("Yokozuna_A", "Yokozuna_B", "Yokozuna_C", "Ozeki_A", "Ozeki_B", "Ozeki_C")}
     # 角番ルールの混同行列 (年代別、真陰性も入れる)
     o = tr[tr.class_idx == 1].copy()
     o["actual"] = (o.n_rank_name != "Ozeki") & (o.n_rank_name != "Yokozuna")

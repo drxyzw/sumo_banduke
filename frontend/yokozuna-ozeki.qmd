@@ -13,24 +13,37 @@ pct = d3.format(".1%")
 
 関脇以下の昇降と違い、**横綱・大関の扱いにはルールが運用されています** (横綱は降格しない、大関は角番、昇進の目安など)。
 このページでは、それらがデータでどの程度成り立っているか、予測モデルでは「ルール」と「分類器」のどちらが良いかを確かめます。
-次場所の番付を予想するときは、横綱・大関は予測モデルでなくルールで先に並べています ([手法と限界](method.qmd) 参照)。
+次場所の番付を予想するときは、横綱・大関は予測モデルでなくルールで先に並べています (序列は下の規則C。[手法と限界](method.qmd) 参照)。
 
 ## 横綱どうし・大関どうしの序列は「前場所の勝ち星の多い順」か
 
-仮説: 前場所も次場所も同じ地位にいる力士 (2人以上) の次場所の序列は、**前場所の勝ち星が多い順、同数なら前場所の位置が上の順**で決まる。
-(規則A)。同数のときに優勝者を上にする規則B も試しました。
+仮説: 前場所も次場所も同じ地位にいる力士 (2人以上) の次場所の序列は、**前場所の勝ち星が多い順、同数なら前場所の位置が上の順**で決まる (規則A)。
+同数のときに優勝者を上にする規則B も試しました。さらに、データを見ながら次の規則Cを決め、**予想ではこの規則Cを採用**しています。
+
+- **1999年11月場所まで**: 勝ち星 → 全休の力士は下 → 前場所の位置
+- **2000年1月場所以降**: 勝ち星 → 優勝 → 全休の力士は下 → 前場所の位置 (さらに、今回新たに横綱になる力士は、継続する横綱のいちばん下)
+
+全休の扱いは、勝ち星が同じなら**出場して負けた力士のほうを、全休より上**とするものです (勝ち星が同じ0勝でも、0勝5敗10休は全休より上)。全休だけが対象で、一部休場の力士は区別しません (「同じ勝ち数なら休みが多いより負けが多いほうが上」を全休以外にも広げた規則も試しましたが、1勝以上でも負けの多いほうが上になってしまい、横綱で4場所・大関で6場所外れたので採用していません)。
+全休の扱いについて、明文化した公式の文書は見つかっていません (番付編成要領は、昇降を勝ち星などをもとに審議して決めるとだけ書いています)。優勝の扱いは、Wikipedia「番付」が「1997年9月場所後の理事会での改定により、同地位の力士同士の決定戦で下位の力士が優勝した場合、翌場所の番付では優勝力士を上位にまわす」と記しています (出典の注記が無く、一次資料は未確認の二次資料)。データも合っていて、継続する横綱・大関で同点のとき前場所の位置が残った最後の場所は1997年7月場所、優勝者が上がった最初の場所は2001年3月場所で、その間に該当する同点はないので、境目を1997年11月場所にしても2000年1月場所にしても、継続する横綱・大関の結果は同じです。全休などは二次資料に同じ趣旨の記述があります
+([Wikipedia「番付」](https://ja.wikipedia.org/wiki/%E7%95%AA%E4%BB%98): 全休は全敗より低い成績の扱い、新横綱は最下位の序列。
+[土俵の目撃者](https://dohyounomokugekisya.net/archives/18675.html): 専門誌の予想では、0勝でも出場した力士を全休の力士より上に置く)。
 
 ```{ojs}
 oh = status.order_hypothesis
-ohRows = ["Yokozuna", "Ozeki"].flatMap(g => ["A", "B"].flatMap(v => oh[`${g}_${v}`].by_decade.map(d => ({group: g === "Yokozuna" ? "横綱" : "大関", rule: v === "A" ? "規則A (勝ち星→前場所の位置)" : "規則B (勝ち星→優勝→前場所の位置)", ...d}))))
+ruleNames = ({A: "規則A (勝ち星→前場所の位置)", B: "規則B (勝ち星→優勝→前場所の位置)", C: "規則C 採用 (勝ち星→[優勝は2000年以降]→全休は下→前場所の位置)"})
+ohRows = ["Yokozuna", "Ozeki"].flatMap(g => ["A", "B", "C"].flatMap(v => oh[`${g}_${v}`].by_decade.map(d => ({group: g === "Yokozuna" ? "横綱" : "大関", rule: ruleNames[v], v, ...d}))))
 Plot.plot({
-  width: Math.min(width, 1000), height: 360, marginLeft: 50,
+  width: Math.min(width, 1000), height: 380, marginLeft: 50,
   x: {label: null, tickFormat: decJa, domain: ["1950s", ...DECADES]}, fx: {label: null},
   y: {label: "序列が完全に一致した場所の割合", domain: [0.8, 1.005], tickFormat: "%", grid: true},
-  color: {domain: ["規則A (勝ち星→前場所の位置)", "規則B (勝ち星→優勝→前場所の位置)"], range: ["#0072B2", "#E69F00"], legend: true},
+  color: {domain: Object.values(ruleNames), range: ["#0072B2", "#E69F00", "#D55E00"], legend: true},
   marks: [
-    Plot.line(ohRows, {fx: "group", x: "decade", y: "exact_order_rate", stroke: "rule", strokeWidth: 2}),
-    Plot.dot(ohRows, {fx: "group", x: "decade", y: "exact_order_rate", fill: "rule", r: 4, tip: true,
+    // 重なっても見えるように、採用した規則Cは太い線・大きい丸、A と B は細い線・小さい丸にして C の下に敷く
+    Plot.line(ohRows.filter(d => d.v !== "C"), {fx: "group", x: "decade", y: "exact_order_rate", stroke: "rule", strokeWidth: 1.5, strokeDasharray: "5 3"}),
+    Plot.dot(ohRows.filter(d => d.v !== "C"), {fx: "group", x: "decade", y: "exact_order_rate", fill: "rule", r: 3.5, tip: true,
+      title: d => `${d.group} ${decJa(d.decade)} ${d.rule}\n完全一致 ${pct(d.exact_order_rate)} (${d.basho}場所)\nペア一致 ${pct(d.pair_concordance)}`}),
+    Plot.line(ohRows.filter(d => d.v === "C"), {fx: "group", x: "decade", y: "exact_order_rate", stroke: "rule", strokeWidth: 3, strokeOpacity: 0.55}),
+    Plot.dot(ohRows.filter(d => d.v === "C"), {fx: "group", x: "decade", y: "exact_order_rate", stroke: "rule", fill: "none", strokeWidth: 2, r: 7, tip: true,
       title: d => `${d.group} ${decJa(d.decade)} ${d.rule}\n完全一致 ${pct(d.exact_order_rate)} (${d.basho}場所)\nペア一致 ${pct(d.pair_concordance)}`})
   ]
 })
@@ -38,22 +51,30 @@ Plot.plot({
 
 ```{ojs}
 ov = (g, v) => oh[`${g}_${v}`].overall
-html`<div class="note"><b>結果</b>: 横綱 ${ov("Yokozuna", "A").basho}場所のうち ${pct(ov("Yokozuna", "A").exact_order_rate)}、大関 ${ov("Ozeki", "A").basho}場所のうち ${pct(ov("Ozeki", "A").exact_order_rate)} で、規則Aの序列が実際と完全に一致しました。
+missC = g => ov(g, "C").basho - Math.round(ov(g, "C").exact_order_rate * ov(g, "C").basho)
+html`<div class="note"><b>結果</b>: 規則Aでは横綱 ${ov("Yokozuna", "A").basho}場所のうち ${pct(ov("Yokozuna", "A").exact_order_rate)}、大関 ${ov("Ozeki", "A").basho}場所のうち ${pct(ov("Ozeki", "A").exact_order_rate)} で序列が実際と完全に一致しました。
 1960〜90年代はほぼ100%で、例外は2000年代以降に集中します。同点のときに優勝者を上にする規則Bは、2000年代以降の同点は直しますが、それ以前の同点では外れるため全体では規則Aより低く
 (横綱 ${pct(ov("Yokozuna", "B").exact_order_rate)})、<b>同点時の扱いにも時代差がある</b>ことが分かります。
-(昇進したばかりの力士の位置は、この検定の対象外です。)</div>`
+<b>採用した規則C</b>は、横綱 ${ov("Yokozuna", "C").basho}場所のうち外れ ${missC("Yokozuna")} 場所 (${pct(ov("Yokozuna", "C").exact_order_rate)})、大関 ${ov("Ozeki", "C").basho}場所のうち外れ ${missC("Ozeki")} 場所 (${pct(ov("Ozeki", "C").exact_order_rate)}) です。
+ただし規則Cは、この同じデータの例外を見ながら決めたので、<b>この一致率は当てはまりの良さであって、将来の予想の確かさではありません</b>。
+全休の条件が結果を変えるのは、継続する横綱では2019年1月場所の1回だけです (大関では変わりません)。
+(昇進したばかりの力士の位置は、この検定の対象外です。新横綱を最下位にする条件は、検定には効きません。)</div>`
 ```
 
-### 規則Aが外れた場所
+### 規則Aが外れた場所と、規則Cで外れた場所
 
 ```{ojs}
-exc = status.order_exceptions.filter(e => e.rule === "A")
-html`<table class="tbl"><thead><tr><th>場所</th><th>地位</th><th>前場所の勝ち星</th><th>規則Aの予想順</th><th>実際の順</th></tr></thead><tbody>
-${exc.map(e => `<tr><td style="white-space:nowrap">${bashoJa(e.basho)}</td><td style="white-space:nowrap">${e.group === "Yokozuna" ? "横綱" : "大関"}</td><td>${Object.entries(e.wins).map(([k, v]) => `${k} ${v}`).join("、")}</td><td>${e.pred.join(" → ")}</td><td>${e.actual.join(" → ")}</td></tr>`).join("")}
-</tbody></table>`
+excRows = status.order_exceptions.filter(e => e.rule === "A").map(e => ({...e, c: !status.order_exceptions.some(x => x.rule === "C" && x.group === e.group && x.basho === e.basho)}))
+excC = status.order_exceptions.filter(e => e.rule === "C")
+html`<table class="tbl"><thead><tr><th>場所</th><th>地位</th><th>前場所の勝ち星</th><th>規則Aの予想順</th><th>実際の順</th><th>規則C</th></tr></thead><tbody>
+${excRows.map(e => `<tr><td style="white-space:nowrap">${bashoJa(e.basho)}</td><td style="white-space:nowrap">${e.group === "Yokozuna" ? "横綱" : "大関"}</td><td>${Object.entries(e.wins).map(([k, v]) => `${k} ${v}`).join("、")}</td><td>${e.pred.join(" → ")}</td><td>${e.actual.join(" → ")}</td><td style="white-space:nowrap">${e.c ? "一致" : "外れ"}</td></tr>`).join("")}
+</tbody></table>
+${excC.length ? `<p>規則Cが外れた場所: ${excC.map(e => `${bashoJa(e.basho)} ${e.group === "Yokozuna" ? "横綱" : "大関"} (予想 ${e.pred.join(" → ")}、実際 ${e.actual.join(" → ")})`).join("、")}。</p>` : ""}`
 ```
 
-横綱の例外は、14勝同士の同点で優勝者が上になったもの (2001年3月、2009年3月・11月) と、3人とも0勝だった2019年1月 (全員0勝。稀勢の里は0勝5敗10休) です。
+規則Aの横綱の例外は、14勝同士の同点で優勝者が上になったもの (2001年3月、2009年3月・11月) と、3人とも0勝だった2019年1月 (稀勢の里は0勝5敗10休、白鵬・鶴竜は全休) です。
+2019年1月は、出場して負けた稀勢の里が全休の2人より上に載りました。規則Cはこれらすべてを説明します (優勝を同点の決め手にし、全休は下にするため)。
+大関の例外のうち、2002年3月と2021年7月は同点の13勝・12勝で優勝者が上に載った場合で規則Cでも説明でき、1958年7月 (年6場所制の初期) だけが規則Cでも外れます。
 
 ## 大関の角番ルール
 

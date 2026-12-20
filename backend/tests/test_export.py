@@ -60,6 +60,10 @@ class ExportTest(unittest.TestCase):
         s = json.loads((DATA / "status.json").read_text(encoding="utf-8"))
         for k in ("order_hypothesis", "order_exceptions", "kadoban", "special_return", "promotion", "yokozuna_stays"):
             self.assertIn(k, s)
+        for k in ("Yokozuna_A", "Yokozuna_B", "Yokozuna_C", "Ozeki_A", "Ozeki_B", "Ozeki_C"):
+            self.assertIn(k, s["order_hypothesis"])
+            self.assertEqual(s["order_hypothesis"][k]["by_decade"][-1]["decade"][-1], "s")
+        self.assertTrue({e["rule"] for e in s["order_exceptions"]} <= {"A", "B", "C"})
         self.assertEqual(s["kadoban"][-1]["decade"], "all")
         m = json.loads((DATA / "meta.json").read_text(encoding="utf-8"))
         self.assertGreater(m["evaluated_rows"], 200_000)

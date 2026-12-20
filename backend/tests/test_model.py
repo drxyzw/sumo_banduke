@@ -9,7 +9,7 @@ try:
     from banzuke_model.metrics import kappa_unweighted, lwk_scores, movement_categories, qwk_scores
     from banzuke_model.evaluate import slot_keys
     from banzuke_model.positions import add_positions
-    from banzuke_model.status import rule_ozeki_demoted, rule_promote_ozeki
+    from banzuke_model.status import rule_ozeki_demoted, rule_promote_ozeki, yo_order, yo_rank_score
     from banzuke_model.structure import (build_structure, entrants_of, jonokuchi_size, predict_dropoff, quota, sanyaku_counts, sanyaku_rule_choose,
                                          side_seq)
     from banzuke_model.evaluate import summarize
@@ -98,6 +98,44 @@ class StatusRuleTest(unittest.TestCase):
                            "wins": [10, 9, 10, 11], "sanyaku_n3": [1, 1, 1, 1], "sanyaku_w3": [10, 9, 10, 11]})
         # 1行目: 陥落翌場所に10勝 → 復帰。2行目: 9勝で不可。3行目: 制度前。4行目: 小結(関脇でない)は特例の対象外
         self.assertEqual(rule_promote_ozeki(df).tolist(), [True, False, False, False])
+
+
+@unittest.skipUnless(HAVE, "pandas/numpy が必要")
+class YoOrderTest(unittest.TestCase):
+    """横綱・大関どうしの序列 (status.yo_order)。引数は wins, yusho, full_kyujo, pos (大きいほど上位), 対象場所。"""
+
+    def test_full_absence_below_zero_win_appearance(self):
+        # 0-5-10 (出場) は全休より上。前場所の位置は全休の方が上でも逆転しない。
+        for tb in ("201901", "199001"):
+            o = yo_order([0, 0, 0], [0, 0, 0], [1, 0, 1], [30, 10, 20], tb)
+            self.assertEqual(list(o), [1, 0, 2], tb)
+
+    def test_wins_first_then_previous_position(self):
+        # 1-3-11 の上位者は 1-4-10 の下位者の上に残る (出場した負けどうしは勝ち星、同数なら位置)
+        o = yo_order([1, 1, 5], [0, 0, 0], [0, 0, 0], [20, 10, 5], "201901")
+        self.assertEqual(list(o), [2, 0, 1])
+        o = yo_order([1, 1], [0, 0], [0, 0], [10, 20], "201901")
+        self.assertEqual(list(o), [1, 0])
+
+    def test_yusho_tie_only_from_2000(self):
+        args = ([12, 12], [0, 1], [0, 0], [20, 10])
+        self.assertEqual(list(yo_order(*args, "199911")), [0, 1])     # 1999年: 優勝は見ない -> 位置順
+        self.assertEqual(list(yo_order(*args, "200001")), [1, 0])     # 2000年〜: 優勝者が上
+        # 優勝しても勝ち星が少なければ上にならない
+        self.assertEqual(list(yo_order([13, 12], [0, 1], [0, 0], [10, 20], "200101")), [0, 1])
+
+    def test_new_yokozuna_last_only_from_2000(self):
+        new = [True, False, False]
+        args = ([14, 10, 9], [1, 0, 0], [0, 0, 0], [5, 30, 20])
+        self.assertEqual(list(yo_order(*args, "200301", new)), [1, 2, 0])
+        self.assertEqual(list(yo_order(*args, "199701", new)), [0, 1, 2])
+
+    def test_rank_score_unique_and_target_from_argument(self):
+        df = pd.DataFrame({"wins": [0, 0, np.nan], "yusho": [0, 0, np.nan], "full_kyujo": [1, 0, 1],
+                           "pos_c": [9, 1, 5], "class_idx": [0, 0, 0], "n_basho_id": [np.nan] * 3})   # ghost のように行の n_ 列は NaN
+        sc = yo_rank_score(df, "201901", "pos_c")
+        self.assertEqual(list(np.argsort(-sc)), [1, 0, 2])
+        self.assertEqual(len(set(sc)), 3)
 
 
 @unittest.skipUnless(HAVE, "pandas/numpy が必要")

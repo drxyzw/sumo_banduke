@@ -15,7 +15,7 @@ from .structure import (build_structure, dropoff_history, entrants_of, jonokuchi
                         sanyaku_rule_choose, slot_counts)
 from .assign import assign_to_slots, assign_to_structure, order_continuing
 from .status import (PromoClassifier, PROMO_FEATURES, add_counts, promo_candidates, promo_label, rule_ozeki_demoted,
-                     rule_groups, rule_promote_ozeki, rule_promote_yokozuna)
+                     rule_groups, rule_promote_ozeki, rule_promote_yokozuna, yo_rank_score)
 
 TRAIN_GROUPS = {"Y": "YO", "O": "YO", "SKM": "SKM", "J": "J", "Ms": "Ms", "Sd": "Sd", "Jd": "Jd", "Jk": "Jk"}
 MIN_TRAIN = 150
@@ -209,8 +209,14 @@ def assess(tr, st, preds, scale, status_mode, promo_prob=None, start="196501", s
             # a 尺度 (モデル区分内) の d は区分をまたぐ移動を持たないので、番付全体の位置 (b) に足して並べる
             score = pool["pos_b" if scale == "a" else f"pos_{scale}"].to_numpy() + d
             if status_mode != "none":
-                # 横綱・大関群の中は前場所の勝ち星の多い順 (同点は前場所の位置順)。勝ち星を大きな重みにして score に載せる
-                score = np.where(g < 2, pool["wins"].to_numpy() * 1000.0 + pool["pos_c"].to_numpy(), score)
+                # 横綱群・大関群の中の序列
+                # (勝ち星 → [2000年〜 優勝] → 全休は下 → 前場所の位置。2000年〜は新横綱が最下位。status.yo_order)。群内の順位を点数にして載せる
+                score = score.copy()
+                for gi in (0, 1):
+                    gm = g == gi
+                    if gm.any():
+                        sub = pool[gm]
+                        score[gm] = yo_rank_score(sub, tb, "pos_c", (sub["class_idx"].to_numpy() != 0) if gi == 0 else None)
             order = order_continuing(pool, score, g)
             if structure == "pred":
                 res = assign_to_structure(pool, struct, order)

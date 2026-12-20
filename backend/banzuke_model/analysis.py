@@ -7,7 +7,7 @@ import pandas as pd
 
 from .evaluate import blocks
 from .status import (PromoClassifier, add_counts, promo_candidates, promo_label, rule_ozeki_demoted, rule_promote_ozeki,
-                     rule_promote_yokozuna)
+                     rule_promote_yokozuna, yo_order)
 
 
 def decade(b: pd.Series) -> pd.Series:
@@ -18,11 +18,13 @@ def order_hypothesis(tr: pd.DataFrame) -> dict:
     """横綱どうし・大関どうしの次場所の序列は『前場所の勝ち星の多い順、同数なら前場所の位置順』か。
 
     場所 t と t+1 のどちらも同じ地位にいる力士 (2人以上) を対象に、順序の完全一致と全ペアの一致率を見る。
-    規則A = (勝ち星, 前場所の位置)、規則B = (勝ち星, 優勝, 前場所の位置)。
+    規則A = (勝ち星, 前場所の位置)、規則B = (勝ち星, 優勝, 前場所の位置)、規則C = 採用した規則 (status.yo_order: 1999年まで 勝ち星 → 全休は下 → 前場所の位置、
+    2000年以降 勝ち星 → 優勝 → 全休は下 → 前場所の位置。新横綱を含めない継続者だけの比較なので新横綱の扱いはここでは効かない)。
+    規則Cは同じデータを見ながら決めたので、この一致率は標本内の数字。
     """
     out = {}
     exceptions = []
-    variants = {"A": ["wins", "pos_b"], "B": ["wins", "yusho", "pos_b"]}
+    variants = {"A": ["wins", "pos_b"], "B": ["wins", "yusho", "pos_b"], "C": None}
     for name, cls in (("Yokozuna", 0), ("Ozeki", 1)):
         d = tr[(tr.class_idx == cls) & (tr.n_rank_name == name)]
         for vname, keys in variants.items():
@@ -30,7 +32,11 @@ def order_hypothesis(tr: pd.DataFrame) -> dict:
             for b, g in d.groupby("n_basho_id"):
                 if len(g) < 2:
                     continue
-                pred = g.sort_values(keys, ascending=[False] * len(keys))["rikishi_id"].tolist()
+                if keys is None:
+                    g = g.sort_values("n_banzuke_order")   # 同点の最後の決め手を固定するため
+                    pred = g["rikishi_id"].to_numpy()[yo_order(g["wins"], g["yusho"], g["full_kyujo"], g["pos_b"], b)].tolist()
+                else:
+                    pred = g.sort_values(keys, ascending=[False] * len(keys))["rikishi_id"].tolist()
                 act = g.sort_values("n_banzuke_order")["rikishi_id"].tolist()
                 pr = {r: i for i, r in enumerate(pred)}
                 ac = {r: i for i, r in enumerate(act)}
@@ -45,7 +51,8 @@ def order_hypothesis(tr: pd.DataFrame) -> dict:
                 if not hit:
                     exceptions.append({"rule": vname, "group": name, "target_basho": b, "n": len(g),
                                        "predicted_order": [int(x) for x in pred], "actual_order": [int(x) for x in act],
-                                       "wins_t": {int(r): int(w) for r, w in zip(g.rikishi_id, g.wins)}})
+                                       "wins_t": {int(r): int(w) for r, w in zip(g.rikishi_id, g.wins)},
+                                       "full_kyujo_t": [int(r) for r, k in zip(g.rikishi_id, g.full_kyujo) if k]})
             o = pd.DataFrame(rows, columns=["b", "n", "hit", "conc"])
             o["decade"] = decade(o.b)
             tab = o.groupby("decade").agg(basho=("hit", "size"), exact_order_rate=("hit", "mean"), pair_concordance=("conc", "mean")).round(4)
