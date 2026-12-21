@@ -16,7 +16,7 @@ timeline = (await FileAttachment("data/timeline.csv").csv({typed: true})).map(d 
 
 最新は **2027年1月場所** です。予想は2026年11月場所までのデータだけで作り、発表された実際の番付と並べています。
 
-選んだ場所の**幕内・十両**について、左が**実際の番付**、右が**予想した番付**です。予想は、前場所までの成績から各力士の次の位置を予測し、予測の順に**前場所までの情報から予想した枠** (地位・枚数・東西) へ割り当てたものです。右の番付は予想した枠の呼び名 (地位・枚数・東西) で並べるので、横綱〜小結の数の予想が違う場所では、左 (実際) と枠の数・呼び名が違います。
+選んだ場所の**幕内・十両**について、左が**実際の番付**、右が**予想した番付**です。予想は、前場所までの成績から各力士の次の位置を予測し、予測の順に**前場所までの情報から予想した枠** (地位・枚数・東西) へ割り当てたものです。右の番付は予想した枠の呼び名 (地位・枚数・東西) で並べるので、横綱〜小結の数の予想が違う場所では、左 (実際) と枠の数・呼び名が違います。左右の行は地位・枚数で揃えていて、片方の番付にしか無い地位 (例: 実際にだけある大関2枚目) は、もう一方に薄い空行で示します。
 右の色は、その枠に置いた力士の**ずれ** (単位は枚。東西を区別するので 0.5枚刻み) を表します: <span style="background:rgba(0,158,115,0.35);padding:0 .4rem">±0枚</span>
 <span style="background:rgba(230,159,0,0.4);padding:0 .4rem">±0.5枚</span> <span style="background:rgba(213,94,0,0.45);padding:0 .4rem">1枚以上</span>
 <span style="font-style:italic;padding:0 .4rem;border:1px dashed gray">斜体</span> (左の実際の番付だけ) = 前場所に番付に載っていない力士の枠 (新規・再入幕・付出など。データの出どころが次場所の番付しか無いため、実際の位置のままにしています)。
@@ -42,7 +42,13 @@ actSlots = bz.s.filter(s => inDiv(s[0])).map(s => ({slot: s[0], a: player(s[1])}
 predSlots = bz.q[mdl].filter(s => inDiv(s[0])).map(s => ({slot: s[0], p: player(s[1])}))
 errOf = p => mdl === "lgbm" ? p.el : p.en
 sideCode = (list, lv, side) => list.find(s => codeRank(s.slot) === lv && parseCode(s.slot).side === side)
-levelsOf = list => Array.from(new Set(list.map(s => codeRank(s.slot))))
+// 行 (地位・枚数) の並び: 実際と予想の両方に出てくる行を合わせて番付順に並べる。三役の数などが違っても、同じ地位の行が左右で同じ高さに来る
+lvKey = code => { const p = parseCode(code); return ["Y", "O", "S", "K", "M", "J"].indexOf(p.cls) * 1000 + p.num; }
+levelsOf = (...lists) => {
+  const key = new Map();
+  for (const s of lists.flat()) key.set(codeRank(s.slot), lvKey(s.slot));
+  return Array.from(key.keys()).sort((a, b) => key.get(a) - key.get(b));
+}
 fmtRec = p => p.t ? `前場所 ${codeJa(p.t)} ${p.w}-${p.l}${p.ab ? `-${p.ab}休` : ""}` : "前場所は番付外"
 nm = p => p.kanji || p.name
 subName = p => p.heya || ""
@@ -69,10 +75,16 @@ predCell = s => {
   const tag = fixed ? `<span class="sub">枠は実際のまま (前場所は番付外)</span>` : `<span class="sub err">${e === 0 ? "±0枚" : (e > 0 ? "＋" : "−") + Math.abs(e) / 2 + "枚"}${where}</span>`;
   return `<td class="${cls}"><b title="${p.name}">${nm(p)}</b>${tag}</td>`;
 }
-table = (list, cellFn) => `<table class="bz"><thead><tr><th></th><th>東</th><th>西</th></tr></thead><tbody>${levelsOf(list).map(lv => `<tr><td class="rk">${lv}</td>${cellFn(sideCode(list, lv, "E"))}${cellFn(sideCode(list, lv, "W"))}</tr>`).join("")}</tbody></table>`
+// この番付に無い行 (もう一方の番付にだけある地位) は、行の高さを揃えるため空の2行分のセルを置き、地位名を薄く表示する
+blankCell = `<td class="none"><b>&nbsp;</b><span class="sub">&nbsp;</span></td>`
+table = (list, cellFn, levels) => `<table class="bz"><thead><tr><th></th><th>東</th><th>西</th></tr></thead><tbody>${levels.map(lv => {
+  const e = sideCode(list, lv, "E"), w = sideCode(list, lv, "W");
+  return (e || w) ? `<tr><td class="rk">${lv}</td>${cellFn(e)}${cellFn(w)}</tr>` : `<tr class="none"><td class="rk">${lv}</td>${blankCell}${blankCell}</tr>`;
+}).join("")}</tbody></table>`
+rows = levelsOf(actSlots, predSlots)
 html`<div class="banzuke-wrap">
-<div><h4>実際の番付</h4>${table(actSlots, actCell)}</div>
-<div><h4>予想した番付 (${modelJa[mdl]})</h4>${table(predSlots, predCell)}</div>
+<div><h4>実際の番付</h4>${table(actSlots, actCell, rows)}</div>
+<div><h4>予想した番付 (${modelJa[mdl]})</h4>${table(predSlots, predCell, rows)}</div>
 </div>`
 ```
 
