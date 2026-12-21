@@ -72,5 +72,37 @@ class ExportTest(unittest.TestCase):
         self.assertGreater(m["evaluated_rows"], 200_000)
 
 
+CSV = Path(__file__).resolve().parent.parent / "covid_absences.csv"
+
+
+class CovidCsvTest(unittest.TestCase):
+    def test_covid_absences_csv(self):
+        rows = list(csv.DictReader(CSV.open(encoding="utf-8")))
+        self.assertEqual(list(rows[0]), ["basho_id", "rikishi_id", "heya", "start_day", "source", "note"])
+        keys = [(r["basho_id"], r["rikishi_id"]) for r in rows]
+        self.assertEqual(len(keys), len(set(keys)), "同じ場所・力士の行が重複している")
+        count = {}
+        for r in rows:
+            count[r["basho_id"]] = count.get(r["basho_id"], 0) + 1
+            self.assertGreaterEqual(int(r["start_day"]), 1)
+            self.assertLessEqual(int(r["start_day"]), 15)
+            self.assertTrue(r["source"])
+        # 報道の人数と照合できる場所 (玉ノ井 28、尾上+山響 28、宮城野 18、尾上 13)
+        for b, n in (("202009", 28), ("202103", 28), ("202109", 18), ("202203", 13)):
+            self.assertEqual(count[b], n, b)
+        # 現在の一覧の場所ごとの件数 (一覧を作り直したときは、報道・取組との照合をやり直して数字を更新する)
+        for b, n in (("202101", 66), ("202201", 18), ("202205", 4), ("202207", 154)):
+            self.assertEqual(count[b], n, b)
+        self.assertEqual(sorted(count), ["202009", "202101", "202103", "202109", "202201", "202203", "202205", "202207"])
+        # 外した力士: 富咲 (伊勢ヶ濱部屋の弟子)、小野藤 (宮城野部屋でない)、安西 (鳴戸部屋、集団休場の前の5日目から休場)
+        for k in (("202101", "3194"), ("202101", "683"), ("202207", "244")):
+            self.assertNotIn(k, keys)
+        # 休場数が 0 でも、最後の出場のあとに不戦敗の行がある幕下以下の力士 (追手風 159、伊勢ノ海 144、芝田山 182、片男波 488、八角 27) は入る
+        for k in (("202101", "357"), ("202207", "61"), ("202207", "168"), ("202207", "159"), ("202207", "144"), ("202207", "182"), ("202207", "488"), ("202207", "27")):
+            self.assertIn(k, keys)
+        self.assertNotIn("朝日山", {r["heya"] for r in rows})
+        self.assertIn(("202207", "26"), keys)        # 御嶽海 (出羽海部屋 7日目から)
+
+
 if __name__ == "__main__":
     unittest.main()

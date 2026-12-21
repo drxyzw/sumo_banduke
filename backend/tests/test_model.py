@@ -10,6 +10,8 @@ try:
     from banzuke_model.evaluate import slot_keys
     from banzuke_model.positions import add_positions
     from banzuke_model.status import rule_ozeki_demoted, rule_promote_ozeki, yo_order, yo_rank_score
+    from banzuke_model.dataset import add_covid_hold, add_hold_aware_ozeki
+    from banzuke_model.assign import pin_slots
     from banzuke_model.structure import (build_structure, entrants_of, jonokuchi_size, predict_dropoff, quota, sanyaku_counts, sanyaku_rule_choose,
                                          side_seq)
     from banzuke_model.evaluate import summarize
@@ -136,6 +138,100 @@ class YoOrderTest(unittest.TestCase):
         sc = yo_rank_score(df, "201901", "pos_c")
         self.assertEqual(list(np.argsort(-sc)), [1, 0, 2])
         self.assertEqual(len(set(sc)), 3)
+
+
+@unittest.skipUnless(HAVE, "pandas/numpy が必要")
+class CovidHoldTest(unittest.TestCase):
+    """新型コロナ関連の休場の据え置き (dataset.add_covid_hold / add_hold_aware_ozeki / assign.pin_slots)。"""
+
+    @staticmethod
+    def _hold(rows, covid_ids, early=None):
+        """rows: (rikishi_id, is_sekitori, wins, losses, fusen_loss)。fusen_loss は休場開始日 (7日目) 以降の不戦敗の数。
+        covid_ids: csv に載っている力士。early: {力士: 休場開始日より前 (2日目) の不戦敗の数 (別の理由の欠場)}。"""
+        import sqlite3, tempfile, os
+        from pathlib import Path
+        d = tempfile.mkdtemp()
+        con = sqlite3.connect(":memory:")
+        con.execute("CREATE TABLE bout (basho_id, rikishi_id, day, result, fusen)")
+        for r in rows:
+            for k in range(r[4]):
+                con.execute("INSERT INTO bout VALUES ('202207', ?, ?, 'loss', 1)", (r[0], 7 + k))
+            for k in range((early or {}).get(r[0], 0)):
+                con.execute("INSERT INTO bout VALUES ('202207', ?, ?, 'loss', 1)", (r[0], 2 + k))
+        bz = pd.DataFrame(rows, columns=["rikishi_id", "is_sekitori", "wins", "losses", "fusen_loss0"])
+        bz["basho_id"] = "202207"
+        csv = Path(d) / "c.csv"
+        pd.DataFrame({"basho_id": ["202207"] * len(covid_ids), "rikishi_id": covid_ids, "start_day": [7] * len(covid_ids)}).to_csv(csv, index=False)
+        out = add_covid_hold(bz.drop(columns="fusen_loss0"), con, csv)
+        return dict(zip(out.rikishi_id, out.covid_hold))
+
+    def test_undecided_vs_decided_and_default_loss(self):
+        h = self._hold([(1, 1, 2, 5, 1),     # 2-4 + 不戦敗1 = 2-5 → 据え置き
+                        (2, 1, 3, 10, 1),    # 不戦敗を除いても 9 敗 = 負け越し決定 → 通常
+                        (3, 1, 8, 5, 1),     # 勝ち越し決定 → 通常
+                        (4, 1, 7, 8, 0),     # 負け越し決定 (不戦敗なし) → 通常
+                        (5, 0, 1, 5, 1),     # 幕下以下: 1-4 + 不戦敗 → 負けは不戦敗を除いて 4 → 負け越し決定 → 通常
+                        (6, 0, 2, 3, 1),     # 幕下以下: 2-2 + 不戦敗 → 据え置き
+                        (7, 1, 2, 5, 1)], [1, 2, 3, 4, 5, 6])   # 7 は csv に無い (コロナ以外の休場) → 通常
+        self.assertEqual(h, {1: 1, 2: 0, 3: 0, 4: 0, 5: 0, 6: 1, 7: 0})
+
+    def test_only_default_loss_after_withdrawal_is_excluded(self):
+        # 大網のように、休場前 (2日目) にも不戦敗がある力士。休場に伴う不戦敗 (7日目以降) だけを引く。
+        # 2-9 のうち 休場後の不戦敗は1 → 8敗 = 負け越し決定 → 据え置かない (全部の不戦敗を引くと 7 敗で誤って据え置く)
+        self.assertEqual(self._hold([(8, 1, 2, 9, 1)], [8], early={8: 1}), {8: 0})
+        self.assertEqual(self._hold([(8, 1, 2, 9, 2)], [8]), {8: 1})        # 不戦敗が2つとも休場後なら 7 敗 → 据え置き
+
+    def test_pre_existing_absentee_not_in_csv_is_not_held(self):
+        # 休場前から別の理由で休んでいた力士は csv に入れない (入れなければ据え置かれない)
+        self.assertEqual(self._hold([(1, 1, 0, 0, 0)], []), {1: 0})
+        self.assertEqual(self._hold([(1, 1, 0, 0, 0)], [1]), {1: 1})       # 初日から部屋ごと全休は据え置き
+
+    def test_ozeki_kadoban_carry_over_mitakeumi(self):
+        # 202205 6-9 (角番に) → 202207 据え置き (2-5, 不戦敗1) → 202209 4-11 → 陥落。202207 は失敗に数えず、角番の状態を引き継ぐ。
+        bz = pd.DataFrame({"rikishi_id": [26] * 4, "bidx": [0, 1, 2, 3], "basho_id": ["202203", "202205", "202207", "202209"],
+                           "class_idx": [1] * 4, "p1_class_idx": [np.nan, 1, 1, 1], "p1_wins": [np.nan, 11, 6, 2],
+                           "p1_full_kyujo": [0] * 4, "kosho_ozeki_era": [0] * 4, "wins": [11, 6, 2, 4], "full_kyujo": [0] * 4,
+                           "covid_hold": [0, 0, 1, 0]})
+        bz["o_fail_now"] = (bz.wins < 8).astype(int)
+        bz["kadoban"] = ((bz.p1_wins < 8)).astype(int)
+        r = add_hold_aware_ozeki(bz)
+        self.assertEqual(r.o_fail_now_h.tolist(), [0, 1, 0, 1])
+        self.assertEqual(r.kadoban_h.tolist(), [0, 0, 1, 1])               # 202209 は据え置いた 202207 の角番を引き継ぐ (従来の kadoban も 1)
+        self.assertEqual(r.kadoban.tolist(), [0, 0, 1, 1])
+        r["kadoban2"] = 0
+        r["basho_id"] = ["202203", "202205", "202207", "202209"]
+        self.assertEqual(rule_ozeki_demoted(r).tolist(), [False, False, False, True])     # 202207 は陥落しない、202209 は陥落
+        # 据え置きの場所が連続しても (ここでは 2場所) 引き継ぐ。据え置きの場所を挟んだ後に勝ち越したら角番は解ける
+        bz2 = bz.copy(); bz2["covid_hold"] = [0, 0, 1, 1]; bz2["p1_wins"] = [np.nan, 11, 6, 2]
+        self.assertEqual(add_hold_aware_ozeki(bz2).kadoban_h.tolist(), [0, 0, 1, 1])
+
+    def test_pin_same_slot_conflict_and_missing_slot(self):
+        avail = pd.DataFrame({"class_idx": [4] * 4, "rank_number": [1, 1, 2, 2], "side": ["East", "West", "East", "West"],
+                              "division": ["Makuuchi"] * 4})
+        cont = pd.DataFrame({"class_idx": [4, 4, 4, 4], "rank_number": [3, 3, 4, 20], "side": ["East", "West", "East", "East"],
+                             "division": ["Makuuchi"] * 4})
+        # 行0 (前頭3東) と行3 (前頭20東) が据え置き。前頭3東の枠は無いので最も近い空き枠 (前頭2西)、前頭20東は残りの一番近い枠 (前頭2東)。
+        # 残り (行2, 行1) は予測順 [2, 1] で上から (前頭1東、前頭1西)
+        s2r = pin_slots(cont, avail, np.array([3, 2, 1, 0]), np.array([True, False, False, True]))
+        self.assertEqual(s2r.tolist(), [2, 1, 3, 0])
+        # 同じ枠にいる据え置きの力士は同じ枠に置く。枠が (新しく載る力士などで) 埋まっていれば空いている枠に置き、残りの力士が上から埋める
+        cont2 = pd.DataFrame({"class_idx": [4, 4], "rank_number": [1, 2], "side": ["East", "East"], "division": ["Makuuchi"] * 2})
+        s2r = pin_slots(cont2, avail.iloc[[0, 2]].reset_index(drop=True), np.array([1, 0]), np.array([False, True]))
+        self.assertEqual(s2r.tolist(), [0, 1])          # 行1 (前頭2東) は前頭2東の枠、行0 は残りの前頭1東
+        avail_taken = avail.iloc[[1, 2]].reset_index(drop=True)   # 前頭1東の枠は他の力士で埋まっていて、空きは 1西 と 2東
+        s2r = pin_slots(cont2, avail_taken, np.array([1, 0]), np.array([True, False]))
+        self.assertEqual(s2r.tolist(), [0, 1])          # 行0 (前頭1東) は 1東が無いので最も近い 1西 に置く
+
+    def test_pin_wrestler_without_own_slot_does_not_take_anothers_slot(self):
+        # 前頭1東 (枠なし) と 前頭1西 (枠あり) が据え置き。前頭1東が近い枠の前頭1西を取ってしまわず、前頭1西は自分の枠に入る
+        avail = pd.DataFrame({"class_idx": [4, 4], "rank_number": [1, 2], "side": ["West", "East"], "division": ["Makuuchi"] * 2})
+        cont = pd.DataFrame({"class_idx": [4, 4], "rank_number": [1, 1], "side": ["East", "West"], "division": ["Makuuchi"] * 2})
+        s2r = pin_slots(cont, avail, np.array([0, 1]), np.array([True, True]))
+        self.assertEqual(s2r.tolist(), [1, 0])
+
+    def test_covid_columns_are_not_model_features(self):
+        import banzuke_model.models as M
+        self.assertFalse({"covid_hold", "covid_abs", "covid_start", "fusen_loss", "o_fail_now_h", "kadoban_h"} & set(M.FEATURES))
 
 
 @unittest.skipUnless(HAVE, "pandas/numpy が必要")

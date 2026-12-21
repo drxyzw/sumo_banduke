@@ -49,7 +49,48 @@ def assign_to_slots(cont: pd.DataFrame, slots: pd.DataFrame, order: np.ndarray) 
     return out
 
 
-def assign_to_structure(cont: pd.DataFrame, struct: pd.DataFrame, order: np.ndarray) -> pd.DataFrame:
+def pin_slots(cont: pd.DataFrame, avail: pd.DataFrame, order: np.ndarray, pin: np.ndarray) -> np.ndarray:
+    """空き枠 avail (banzuke_order 昇順) に入れる力士の行位置 slot_to_row を返す。
+
+    pin (cont の各行が据え置き = 新型コロナ関連の休場で前場所と同じ地位・枚数・東西に置く力士か) の力士を先に、予想の枠の中の同じ (階級, 枚数, 東西) の
+    空き枠に置く。その枠が無い (枠の数が足りない) か、すでに新しく載る力士が入っている場合は、同じ段の中でいちばん近い空き枠 (自分の枠が空いている力士を先に置くので、枠を奪われない)
+    (階級・枚数・東西の並びの距離。同じなら上位の枠) に置く。残りの力士は order (予測順) で残りの枠を上から埋める。
+    """
+    n = len(cont)
+    slot_to_row = np.full(n, -1)
+    free = np.ones(n, bool)
+    a_key = (avail["class_idx"] * 10000 + avail["rank_number"].fillna(1).astype(int) * 2 + (avail["side"] == "West").astype(int)).to_numpy()
+    a_div = avail["division"].to_numpy()
+    rows = np.flatnonzero(pin)
+    c_key = (cont["class_idx"] * 10000 + cont["rank_number"].fillna(1).astype(int) * 2 + (cont["side"] == "West").astype(int)).to_numpy()
+    order_rows = sorted(rows, key=lambda i: (c_key[i], i))
+    # 1周目: 自分の枠 (同じ段・階級・枚数・東西) が空いている据え置きの力士を先にその枠に置く。
+    # 2周目: 自分の枠が無い力士だけが、近い空き枠に入る (他の据え置きの力士の枠を奪わないため)
+    done = set()
+    for r in order_rows:
+        own = np.flatnonzero(free & (a_div == cont["division"].iloc[r]) & (a_key == c_key[r]))
+        if len(own):
+            j = own[0]
+            slot_to_row[j] = r
+            free[j] = False
+            done.add(r)
+    for r in order_rows:
+        if r in done:
+            continue
+        want = c_key[r]
+        cand = np.flatnonzero(free & (a_div == cont["division"].iloc[r]))
+        if not len(cand):
+            cand = np.flatnonzero(free)
+        j = cand[np.argmin(np.abs(a_key[cand] - want) * 1.0 + 1e-6 * cand)]      # 同じ距離なら上位 (番号の小さい枠)
+        slot_to_row[j] = r
+        free[j] = False
+    pinned = set(rows.tolist())
+    rest = [r for r in order if r not in pinned]
+    slot_to_row[free] = rest
+    return slot_to_row
+
+
+def assign_to_structure(cont: pd.DataFrame, struct: pd.DataFrame, order: np.ndarray, pin: np.ndarray | None = None) -> pd.DataFrame:
     """予想した枠の表 struct (新しく載る力士の枠は rikishi_id が入っている) の空き枠を、予測順に上から埋める。
 
     cont には、番付外に転落したのに載ると予想した力士 (ghost) も入れてよい。戻り値に ghost_flag 列を付けるので、呼び出し側が評価の行から外す。
@@ -57,6 +98,8 @@ def assign_to_structure(cont: pd.DataFrame, struct: pd.DataFrame, order: np.ndar
     """
     avail = struct[struct["rikishi_id"].isna()].sort_values("banzuke_order")
     assert len(avail) == len(cont), (len(avail), len(cont))
+    if pin is not None and pin.any():
+        order = pin_slots(cont, avail, order, pin)
     out = cont.iloc[order].copy()
     out["ghost_flag"] = out["n_banzuke_order"].isna().to_numpy()
     out["pred_idx"] = np.arange(len(out))

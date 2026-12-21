@@ -70,8 +70,12 @@ def rule_ozeki_demoted(tr: pd.DataFrame) -> pd.Series:
       旧制度の陥落は 松登 (1959-01) と 若羽黒 (1962-01) の2例のみ。特例復帰は無い。
     出典 (準公式: 報道・二次資料): https://ja.wikipedia.org/wiki/角番 , https://spaia.jp/column/sumo/23518
     """
-    base = (tr["class_idx"] == 1) & (tr["o_fail_now"] == 1)
-    new_rule = (tr["basho_id"] >= "196907") & (tr["kadoban"] == 1)
+    # 新型コロナ関連の休場で据え置かれた大関 (covid_hold) はその場所を失敗に数えず、角番の状態も引き継ぐ (o_fail_now_h, kadoban_h。dataset.add_hold_aware_ozeki)。
+    # この列が無い表 (古い保存データ) は従来どおり o_fail_now, kadoban を使う
+    fail = tr["o_fail_now_h"] if "o_fail_now_h" in tr.columns else tr["o_fail_now"]
+    kad = tr["kadoban_h"] if "kadoban_h" in tr.columns else tr["kadoban"]
+    base = (tr["class_idx"] == 1) & (fail == 1)
+    new_rule = (tr["basho_id"] >= "196907") & (kad == 1)
     old_rule = (tr["basho_id"] < "196907") & (tr["kadoban2"] == 1)
     return base & (new_rule | old_rule)
 

@@ -150,6 +150,8 @@ def prepare_target(tb, cont, g, status_mode, ctx):
     t_b = cont["basho_id"].iloc[0]
     t_rows = st_by[t_b]
     drop = predict_dropoff(t_rows, ctx["drop"], t_b)
+    if status_mode != "none" and "covid_hold" in t_rows.columns:
+        drop = drop & (t_rows["covid_hold"].to_numpy() != 1)        # 新型コロナ関連の休場で据え置かれる力士は、全休でも番付外へ転落しない
     drop_ids = set(t_rows["rikishi_id"][drop])
     keep = ~cont["rikishi_id"].isin(drop_ids).to_numpy()
     unann = t_rows[(~t_rows["rikishi_id"].isin(set(cont["rikishi_id"]))) & (t_rows["retire_known"] == 0)]
@@ -165,6 +167,14 @@ def prepare_target(tb, cont, g, status_mode, ctx):
     stats = {"n_unann_leave": len(unann), "n_dropoff_pred": int(len(drop_ids & set(t_rows["rikishi_id"][t_rows["retire_known"] == 0]))),
              "n_ghost": len(ghosts), "n_missed": int((~keep).sum())}
     return {"pool": pool, "grp": grp, "ghost": ghost, "keep": keep, "struct": struct, "stats": stats}
+
+
+def hold_pin(pool: pd.DataFrame, g: np.ndarray, ghost: np.ndarray, status_mode: str):
+    """新型コロナ関連の休場で据え置かれた力士 (関脇以下で、横綱・大関・昇進の群に入らない者) の印。status 'none' と、該当者のいない場所は None。"""
+    if status_mode == "none" or "covid_hold" not in pool.columns:
+        return None
+    pin = (pool["covid_hold"].fillna(0).to_numpy() == 1) & (pool["class_idx"].fillna(0).to_numpy() >= 2) & (g == 2) & ~ghost
+    return pin if pin.any() else None
 
 
 def assess(tr, st, preds, scale, status_mode, promo_prob=None, start="196501", structure="pred"):
@@ -219,7 +229,7 @@ def assess(tr, st, preds, scale, status_mode, promo_prob=None, start="196501", s
                         score[gm] = yo_rank_score(sub, tb, "pos_c", (sub["class_idx"].to_numpy() != 0) if gi == 0 else None)
             order = order_continuing(pool, score, g)
             if structure == "pred":
-                res = assign_to_structure(pool, struct, order)
+                res = assign_to_structure(pool, struct, order, hold_pin(pool, g, ghost, status_mode))
                 res = res[~res["ghost_flag"]].copy()
                 res["pred_idx"] = np.arange(len(res))
                 res["act_idx"] = res["n_banzuke_order"].rank(method="first").astype(int).to_numpy() - 1

@@ -30,13 +30,63 @@ KOSHO_OZEKI_START = "198305"
 SEKITORI = ("Makuuchi", "Juryo")
 
 
-def load_states(db: Path, raw: Path) -> pd.DataFrame:
+COVID_CSV = Path(__file__).resolve().parent.parent / "covid_absences.csv"
+
+
+def add_covid_hold(bz: pd.DataFrame, con, covid_csv: Path | None = None) -> pd.DataFrame:
+    """新型コロナ関連の休場の特別扱い (covid_absences.csv)。番付編成には使う (昇降を据え置く) が、モデルの特徴量には入れない。
+
+    covid_hold = 休場がコロナ関連 (csv に載っている) で、休場した時点で勝ち越しも負け越しも決まっていなかった力士。
+    すなわち 勝ち < 勝ち越しに必要な数 かつ (負け − 休場開始日以降の不戦敗) < 必要な数 (関取 8、幕下以下 4)。
+    決まっていた力士は通常の扱い。据え置かれた大関は、その場所を失敗に数えず、角番の状態もそのまま次の場所に引き継ぐ
+    (o_fail_now_h, kadoban_h。既存の o_fail_now, kadoban は特徴量なので変えない)。
+    """
+    path = covid_csv or COVID_CSV
+    cv = pd.read_csv(path, dtype={"basho_id": str}) if path.exists() else pd.DataFrame(columns=["basho_id", "rikishi_id", "start_day"])
+    cv = cv[["basho_id", "rikishi_id", "start_day"]].rename(columns={"start_day": "covid_start"})
+    cv["covid_abs"] = 1
+    bz = bz.merge(cv.drop_duplicates(["basho_id", "rikishi_id"]), on=["basho_id", "rikishi_id"], how="left")
+    bz["covid_abs"] = bz["covid_abs"].fillna(0).astype(int)
+    # 不戦敗のうち、休場に伴うもの (休場開始日 start_day 以降) だけを引く。休場前に出場した日の不戦敗 (別の理由の欠場) は負けのまま数える
+    fu = pd.read_sql("SELECT basho_id, rikishi_id, day FROM bout WHERE result='loss' AND fusen=1", con)
+    fu = fu.merge(cv[["basho_id", "rikishi_id", "covid_start"]].drop_duplicates(["basho_id", "rikishi_id"]), on=["basho_id", "rikishi_id"])
+    fu = fu[fu["day"] >= fu["covid_start"]].groupby(["basho_id", "rikishi_id"]).size().rename("fusen_loss").reset_index()
+    bz = bz.merge(fu, on=["basho_id", "rikishi_id"], how="left")
+    bz["fusen_loss"] = bz["fusen_loss"].fillna(0).astype(int)
+    need = np.where(bz["is_sekitori"] == 1, 8, 4)
+    bz["covid_hold"] = ((bz.covid_abs == 1) & (bz.wins < need) & ((bz.losses - bz.fusen_loss) < need)).astype(int)
+    return bz
+
+
+def add_hold_aware_ozeki(bz: pd.DataFrame) -> pd.DataFrame:
+    """大関の失敗・角番を、コロナの据え置きを考慮して数え直す (o_fail_now_h, kadoban_h)。"""
+    bz["o_fail_now_h"] = (bz["o_fail_now"] == 1) & (bz["covid_hold"] == 0)
+    bz["o_fail_now_h"] = bz["o_fail_now_h"].astype(int)
+    kad = {}
+    out = np.zeros(len(bz), int)
+    cols = ["rikishi_id", "bidx", "class_idx", "p1_class_idx", "p1_wins", "p1_full_kyujo", "kosho_ozeki_era"]
+    sub = bz[bz.class_idx == 1].sort_values("bidx")
+    hold_by = bz.set_index(["rikishi_id", "bidx"])["covid_hold"].to_dict()
+    idx_pos = {i: n for n, i in enumerate(bz.index)}
+    for i, r in zip(sub.index, sub[cols].itertuples(index=False)):
+        if r.p1_class_idx != 1:
+            k = 0
+        elif hold_by.get((r.rikishi_id, r.bidx - 1), 0) == 1 and (r.rikishi_id, r.bidx - 1) in kad:
+            k = kad[(r.rikishi_id, r.bidx - 1)]                  # 据え置かれた場所は失敗に数えない。前の状態を引き継ぐ
+        else:
+            k = int((r.p1_wins < 8) and not (r.kosho_ozeki_era == 1 and r.p1_full_kyujo == 1))
+        kad[(r.rikishi_id, r.bidx)] = k
+        out[idx_pos[i]] = k
+    bz["kadoban_h"] = out
+    return bz
+
+
+def load_states(db: Path, raw: Path, covid_csv: Path | None = None) -> pd.DataFrame:
     """場所ごと・力士ごとの状態 (特徴量の元) を作る。ここでは遷移 (t+1) はまだ結び付けない。"""
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     bz = pd.read_sql("SELECT * FROM banzuke", con)
     basho = pd.read_sql("SELECT basho_id FROM basho WHERE has_data=1 ORDER BY basho_id", con)
     master = pd.read_sql("SELECT rikishi_id, birth_date, debut, intai FROM rikishi", con)
-    con.close()
     seq = basho["basho_id"].tolist()
     bz = bz[bz.basho_id.isin(seq)].copy()
     bz["bidx"] = bz.basho_id.map({b: i for i, b in enumerate(seq)})
@@ -118,7 +168,10 @@ def load_states(db: Path, raw: Path) -> pd.DataFrame:
     o_p2_fail = (bz.p2_class_idx == 1) & ((bz.p2_wins < 8) & ~((bz.kosho_ozeki_era == 1) & (bz.p2_full_kyujo == 1)))
     bz["kadoban2"] = ((bz.kadoban == 1) & o_p2_fail).astype(int)
     bz["o_fail_now"] = ((bz.class_idx == 1) & (bz.wins < 8) & ~((bz.kosho_ozeki_era == 1) & (bz.full_kyujo == 1))).astype(int)
-    return bz.sort_values(["bidx", "banzuke_order"]).reset_index(drop=True)
+    bz = add_covid_hold(bz, con, covid_csv)
+    con.close()
+    bz = bz.sort_values(["bidx", "banzuke_order"]).reset_index(drop=True)
+    return add_hold_aware_ozeki(bz)
 
 
 def add_context(bz: pd.DataFrame, next_present: pd.Series) -> pd.DataFrame:
@@ -147,9 +200,9 @@ def add_context(bz: pd.DataFrame, next_present: pd.Series) -> pd.DataFrame:
     return bz.drop(columns=["n_strong_top"])
 
 
-def build_transitions(db: Path, raw: Path):
+def build_transitions(db: Path, raw: Path, covid_csv: Path | None = None):
     """遷移データセットと件数の内訳を返す。 (transitions DataFrame, states DataFrame, counts dict)"""
-    st = load_states(db, raw)
+    st = load_states(db, raw, covid_csv)
     nxt_cols = ["rikishi_id", "bidx", "basho_id", "division", "model_div", "rank_name", "rank_number", "side", "pos_a",
                 "pos_b", "pos_c", "banzuke_order", "wins", "losses", "tsukedashi"]
     nx = st[nxt_cols].copy()

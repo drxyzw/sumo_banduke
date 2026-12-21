@@ -2,7 +2,7 @@
  "generated_from": "backend/data/model (評価結果)",
  "transitions": 279849,
  "evaluated_rows": 251068,
- "scored_rows": 250932,
+ "scored_rows": 250939,
  "target_basho": 370,
  "first_target": "196501",
  "last_target": "202611",

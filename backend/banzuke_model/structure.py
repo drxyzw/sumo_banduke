@@ -67,10 +67,15 @@ K_CANDS = ("const2", "kk-1", "kk")
 MIN_RULE_HIST = 24        # 候補を選ぶのに必要な過去の場所数 (足りなければ 2枠固定)
 
 
-def sanyaku_features(cont: pd.DataFrame, grp: np.ndarray, status_mode: str) -> dict[str, int]:
-    """関脇・小結の枠の数を決めるための、場所 t の結果の人数の集計 (昇進する者を除く)。"""
+def sanyaku_features(cont: pd.DataFrame, grp: np.ndarray, status_mode: str, use_hold: bool = False) -> dict[str, int]:
+    """関脇・小結の枠の数を決めるための、場所 t の結果の人数の集計 (昇進する者を除く)。
+
+    use_hold=True (次場所の予想) のときは、新型コロナ関連の休場で据え置かれた関脇・小結 (covid_hold) を、陥落でなく勝ち越し並みに数える。
+    過去の場所から枠の決め方を選ぶ履歴 (sanyaku_history) は use_hold=False のまま (据え置きの無い場所の予想を変えないため)。
+    """
     cls = cont["class_idx"].to_numpy()
     w = cont["wins"].to_numpy()
+    held = (cont["covid_hold"].fillna(0).to_numpy() == 1) if (use_hold and "covid_hold" in cont.columns) else np.zeros(len(cont), bool)
     num = cont["rank_number"].fillna(1).to_numpy()
     if status_mode == "none":
         n_y, n_o = int((cls == 0).sum()), int((cls == 1).sum())
@@ -81,7 +86,7 @@ def sanyaku_features(cont: pd.DataFrame, grp: np.ndarray, status_mode: str) -> d
         promoted = (grp < 2) & (cls >= 2)
         dem = int(((cls == 1) & (grp == 2)).sum())
     f = {"n_y": n_y, "n_o": n_o, "dem": dem,
-         "s_kk": int(((cls == 2) & (w >= 8) & ~promoted).sum()), "k_kk": int(((cls == 3) & (w >= 8) & ~promoted).sum())}
+         "s_kk": int(((cls == 2) & ((w >= 8) | held) & ~promoted).sum()), "k_kk": int(((cls == 3) & ((w >= 8) | held) & ~promoted).sum())}
     for kt in S_KTHR[:-1]:
         f[f"k{kt}"] = int(((cls == 3) & (w >= kt) & ~promoted).sum())
     for mt in S_MTHR[:-1]:
@@ -130,7 +135,7 @@ def sanyaku_counts(cont: pd.DataFrame, grp: np.ndarray, status_mode: str, rule=N
     - 小結 = 最低2枠 (または 小結の勝ち越し者の数 (−1)。過去の場所で 2枠固定より当たった場合だけ)。
     rule = (関脇の候補, 小結の候補)。None なら 関脇・小結とも 2枠固定。
     """
-    f = sanyaku_features(cont, grp, status_mode)
+    f = sanyaku_features(cont, grp, status_mode, use_hold=(status_mode != "none"))
     (sc, kc) = rule if rule is not None else ((99, 99, 3), "const2")
     fa = {k: np.array([v]) for k, v in f.items()}
     return {"Yokozuna": f["n_y"], "Ozeki": f["n_o"], "Sekiwake": int(_s_pred(fa, sc)[0]),
