@@ -17,7 +17,7 @@ timeline = (await FileAttachment("data/timeline.csv").csv({typed: true})).map(d 
 最新は **2027年1月場所** です。予想は2026年11月場所までのデータだけで作り、発表された実際の番付と並べています。
 
 選んだ場所の**幕内・十両**について、左が**実際の番付**、右が**予想した番付**です。予想は、前場所までの成績から各力士の次の位置を予測し、予測の順に**前場所までの情報から予想した枠** (地位・枚数・東西) へ割り当てたものです。右の番付は予想した枠の呼び名 (地位・枚数・東西) で並べるので、横綱〜小結の数の予想が違う場所では、左 (実際) と枠の数・呼び名が違います。左右の行は地位・枚数で揃えていて、片方の番付にしか無い地位 (例: 実際にだけある大関2枚目) は、もう一方に薄い空行で示します。
-右の色は、その枠に置いた力士の**ずれ** (単位は枚。東西を区別するので 0.5枚刻み) を表します: <span style="background:rgba(0,158,115,0.35);padding:0 .4rem">±0枚</span>
+右の色は、その枠に置いた力士の**ずれ** (単位は枚。東西を区別するので 0.5枚刻み) を表します。ずれは地位・枚数・東西の呼び名で数え、上の表の行の並びで実際の位置との差を取ります (例: 予想が関脇2枚目 東で実際が小結 東なら、上から同じ順番でも地位が違うので ±0枚 ではありません): <span style="background:rgba(0,158,115,0.35);padding:0 .4rem">±0枚</span>
 <span style="background:rgba(230,159,0,0.4);padding:0 .4rem">±0.5枚</span> <span style="background:rgba(213,94,0,0.45);padding:0 .4rem">1枚以上</span>
 <span style="font-style:italic;padding:0 .4rem;border:1px dashed gray">斜体</span> (左の実際の番付だけ) = 前場所に番付に載っていない力士の枠 (新規・再入幕・付出など。データの出どころが次場所の番付しか無いため、実際の位置のままにしています)。
 右の予想した番付には、そうした新しく載る力士の枠と、「番付外に落ちると予想しなかったが実際には載らなかった力士」(幽霊) の枠は表示していません (予想の枠の中では席を占めるため、実際の番付と見比べると行数が少なくなる場所があります)。
@@ -40,7 +40,22 @@ player = i => { const a = bz.p[i]; return {name: a[0], kanji: a[1], heya: a[2], 
 inDiv = code => { const p = parseCode(code); return dv === "Makuuchi" ? ["Y", "O", "S", "K", "M"].includes(p.cls) : p.cls === "J"; }
 actSlots = bz.s.filter(s => inDiv(s[0])).map(s => ({slot: s[0], a: player(s[1])}))
 predSlots = bz.q[mdl].filter(s => inDiv(s[0])).map(s => ({slot: s[0], p: player(s[1])}))
-errOf = p => mdl === "lgbm" ? p.el : p.en
+// ずれ (半枚単位の整数。＋ = 実際より下に予想) は地位・枚数・東西の呼び名で数える。幕内・十両の実際と予想に出てくる地位を合わせて番付順に並べた行
+// (表の行と同じ並び) の差。例: 予想 関脇2枚目 東・実際 小結 東 は、上から同じ順番でも別の地位なので一致にしない。
+// 実際が幕下以下・番付外の力士は行の外なので、評価の集計と同じ位置の差 (それぞれの番付での通し位置) を使う。
+gridRows = {
+  const key = new Map();
+  for (const c of [...bz.s.map(x => x[0]), ...bz.q[mdl].map(x => x[0])]) {
+    const p = parseCode(c);
+    if (p && ["Y", "O", "S", "K", "M", "J"].includes(p.cls)) key.set(codeRank(c), lvKey(c));
+  }
+  return new Map(Array.from(key.keys()).sort((a, b) => key.get(a) - key.get(b)).map((l, i) => [l, i]));
+}
+halfPos = c => { const p = parseCode(c), i = p ? gridRows.get(codeRank(c)) : undefined; return i === undefined ? null : i * 2 + (p.side === "W" ? 1 : 0); }
+errOf = s => {
+  const hp = halfPos(s.slot), ha = s.p.act ? halfPos(s.p.act) : null;
+  return (hp !== null && ha !== null) ? hp - ha : (mdl === "lgbm" ? s.p.el : s.p.en);
+}
 sideCode = (list, lv, side) => list.find(s => codeRank(s.slot) === lv && parseCode(s.slot).side === side)
 // 行 (地位・枚数) の並び: 実際と予想の両方に出てくる行を合わせて番付順に並べる。三役の数などが違っても、同じ地位の行が左右で同じ高さに来る
 lvKey = code => { const p = parseCode(code); return ["Y", "O", "S", "K", "M", "J"].indexOf(p.cls) * 1000 + p.num; }
@@ -58,10 +73,10 @@ subName = p => p.heya || ""
 //| echo: false
 tl = timeline.filter(d => String(d.basho) === sel && d.model === mdl && d.division === (dv === "Makuuchi" ? "Makuuchi" : "Juryo"))[0]
 cont = predSlots.filter(s => s.p.t)   // 前場所に載っていた力士の枠だけを評価
-exactN = cont.filter(s => errOf(s.p) === 0).length
+exactN = cont.filter(s => errOf(s) === 0).length
 html`<p><b>${bashoJa(sel)} ${dv === "Makuuchi" ? "幕内" : "十両"}</b> — 予想が完全一致 (±0枚) の力士: <b>${exactN} / ${cont.length}</b>
-(${d3.format(".0%")(exactN / Math.max(1, cont.length))})、±0.5枚以内: <b>${cont.filter(s => Math.abs(errOf(s.p)) <= 1).length} / ${cont.length}</b>。
-${tl ? `(参考: この場所の${dv === "Makuuchi" ? "幕内" : "十両"}の、実際にその段に入った力士についての集計では、完全一致 ${d3.format(".1%")(tl.exact)}、平均のずれ ${tl.mae.toFixed(2)}枚。ここで数える対象 (予想した段に入れた力士) とは少し違います)` : ""}</p>
+(${d3.format(".0%")(exactN / Math.max(1, cont.length))})、±0.5枚以内: <b>${cont.filter(s => Math.abs(errOf(s)) <= 1).length} / ${cont.length}</b>。
+${tl ? `(参考: この場所の${dv === "Makuuchi" ? "幕内" : "十両"}の、実際にその段に入った力士についての集計では、完全一致 ${d3.format(".1%")(tl.exact)}、平均のずれ ${tl.mae.toFixed(2)}枚。この集計は呼び名でなく番付の上からの順番で数え、対象も予想した段に入れた力士と少し違います)` : ""}</p>
 <p style="font-size:.9rem">予想した ${dv === "Makuuchi" ? "幕内" : "十両"} は ${predSlots.length} 枠、実際は ${actSlots.length} 枠です。</p>`
 ```
 
@@ -69,7 +84,7 @@ ${tl ? `(参考: この場所の${dv === "Makuuchi" ? "幕内" : "十両"}の、
 actCell = s => s ? `<td><b title="${s.a.name}">${nm(s.a)}</b>${subName(s.a) ? `<span class="heya">${subName(s.a)}</span>` : ""}<span class="sub">${fmtRec(s.a)}</span></td>` : `<td></td>`
 predCell = s => {
   if (!s) return `<td></td>`;
-  const p = s.p, fixed = !p.t, e = errOf(p);
+  const p = s.p, fixed = !p.t, e = errOf(s);
   const cls = fixed ? "fx" : e === 0 ? "ex" : Math.abs(e) <= 1 ? "n1" : "ms";
   const where = !fixed && e !== 0 ? ` (実際: ${p.act ? codeJa(p.act) : "番付外"})` : "";
   const tag = fixed ? `<span class="sub">枠は実際のまま (前場所は番付外)</span>` : `<span class="sub err">${e === 0 ? "±0枚" : (e > 0 ? "＋" : "−") + Math.abs(e) / 2 + "枚"}${where}</span>`;
