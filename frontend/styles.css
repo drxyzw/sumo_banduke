@@ -25,6 +25,7 @@ table.bz td.fx { font-style: italic; opacity: 0.8; }
 table.bz tr.none td { opacity: 0.45; }   /* この番付には無い地位の行 (もう一方の番付と行を揃えるための空行) */
 table.bz .sub { font-size: 0.72rem; opacity: 0.8; display: block; }
 table.bz .heya { font-size: 0.72rem; opacity: 0.8; margin-left: 0.4em; }
+table.bz .tag { font-size: 0.72rem; margin-left: 0.5em; }   /* 予想の番付: しこ名の後ろのずれ */
 .err { font-weight: 700; }
 .ctl { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 0.8rem; }
 
