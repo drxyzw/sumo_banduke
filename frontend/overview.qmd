@@ -7,8 +7,8 @@ execute:
 
 ```{ojs}
 import {MODELS, MODEL_IDS, modelJa, modelColor, modelDash, modelBase, DIVISIONS, divJa, METRICS, metricById, DECADES, decJa, legend, bashoJa} from "./lib/common.js"
-metrics = FileAttachment("data/metrics.csv").csv({typed: true})
-timeline = FileAttachment("data/timeline.csv").csv({typed: true})
+metrics = (await FileAttachment("data/metrics.csv").csv({typed: true})).map(d => ({...d, mae: d.mae == null ? d.mae : d.mae / 2}))   // データは半枚単位なので枚に直す
+timeline = (await FileAttachment("data/timeline.csv").csv({typed: true})).map(d => ({...d, mae: d.mae == null ? d.mae : d.mae / 2}))   // 半枚単位 → 枚
 meta = FileAttachment("data/meta.json").json()
 slotcounts = FileAttachment("data/slotcounts.csv").csv({typed: true})
 refActual = FileAttachment("data/ref_actual_structure.csv").csv({typed: true})
@@ -40,9 +40,9 @@ card = (v, l) => `<div class="card-stat"><div class="v">${v}</div><div class="l"
 html`<div class="cards">
 ${card(d3.format(",")(meta.scored_rows), `採点した力士の遷移 (${meta.target_basho}場所。落ちると予想して実際は残った ${d3.format(",")(meta.evaluated_rows - meta.scored_rows)} 人を除く)`)}
 ${card(d3.format(".1%")(mkAll.exact), "幕内: 予想が実際と同じ位置 (決定木の集まり)。据え置きは " + d3.format(".1%")(mkStay.exact))}
-${card(d3.format(".1%")(mkAll.w1), "幕内: ±1枠以内 (半枚以内のずれ)")}
-${card(d3.format(".2f")(mkAll.mae) + " 枠", "幕内: 平均のずれ (1枠=半枚)")}
-${card(d3.format(".1%")(jrAll.exact), "十両: 枠まで完全一致")}
+${card(d3.format(".1%")(mkAll.w1), "幕内: ±0.5枚以内のずれ")}
+${card(d3.format(".2f")(mkAll.mae) + " 枚", "幕内: 平均のずれ")}
+${card(d3.format(".1%")(jrAll.exact), "十両: 位置まで完全一致")}
 ${card(d3.format(".3f")(allAll.k_div), "段の昇進・陥落の一致度 (全段。1に近いほど良い)")}
 </div>`
 ```
@@ -53,7 +53,7 @@ html`<ul>
 <li>幕内・十両ではモデルの差がはっきり出ます。幕内の完全一致率は、据え置き ${d3.format(".0%")(mk("stay"))}、
 <b>単純な「勝ち越し幅に比例」</b> ${d3.format(".0%")(mk("net_fit"))}、<b>位置帯ごとに傾きを変えた線形</b> ${d3.format(".0%")(mk("region_slope"))}、
 <b>交互作用を持つ線形モデル</b> ${d3.format(".0%")(mk("linear"))}、<b>決定木の集まり (LightGBM)</b> ${d3.format(".0%")(mk("lgbm"))}、<b>決定木の多数決 (ランダムフォレスト)</b> ${d3.format(".0%")(mk("rf"))} と進みます。</li>
-<li>一方で、成績が同じ力士が何百人もいる<b>下位の段</b>では、どのモデルでも枠まで完全に当てるのは1割台以下です (幕下 ${d3.format(".0%")(find("lgbm", "Makushita").exact)}、三段目 ${d3.format(".0%")(find("lgbm", "Sandanme").exact)}、序二段 ${d3.format(".0%")(find("lgbm", "Jonidan").exact)}、LightGBM)。
+<li>一方で、成績が同じ力士が何百人もいる<b>下位の段</b>では、どのモデルでも位置まで完全に当てるのは1割台以下です (幕下 ${d3.format(".0%")(find("lgbm", "Makushita").exact)}、三段目 ${d3.format(".0%")(find("lgbm", "Sandanme").exact)}、序二段 ${d3.format(".0%")(find("lgbm", "Jonidan").exact)}、LightGBM)。
 同じ成績の中の並びは、成績以外の事情で決まる部分が大きいためだと考えられます。</li>
 </ul>`
 ```
@@ -121,8 +121,8 @@ Plot.plot({
 ```
 
 ::: {.note}
-指標の読み方: 3つの指標はどれも「予想した番付での位置」と「実際の番付での位置」の差 (東西を区別した半枚単位、1枠 = 半枚) で測ります。
-完全一致率は差が 0 (同じ位置) の割合です。たとえば予想が「関脇2東」、実際が「小結1東」でも、番付上で同じ位置なら一致に数えます (地位・枚数・東西の呼び名まで同じ割合で数えると 11.1% で、位置で数えると 12.0% です。LightGBM、全段)。±1枠は差が 1枠以内の割合、平均のずれは差の平均です。同じ位置の力士は必ず ±1枠以内に入ります。
+指標の読み方: 3つの指標はどれも「予想した番付での位置」と「実際の番付での位置」の差 (東西を区別するので 0.5枚刻み、単位は枚) で測ります。
+完全一致率は差が 0 (同じ位置) の割合です。たとえば予想が「関脇2東」、実際が「小結1東」でも、番付上で同じ位置なら一致に数えます (地位・枚数・東西の呼び名まで同じ割合で数えると 11.1% で、位置で数えると 12.0% です。LightGBM、全段)。±0.5枚は差が 0.5枚以内の割合、平均のずれは差の平均です。同じ位置の力士は必ず ±0.5枚以内に入ります。
 番付の枠の数が予想と違うと、その下の力士の位置が全員ずれるので、枠の数の予想の誤りもここに現れます。
 「順位の一致度」は段内の順位がどれだけ合っているか (ずれが大きいほど重く減点)、「段の昇降の一致度」は昇進・陥落などの分類が偶然を除いてどれだけ合っているかで、どちらも 1 に近いほど良いです。
 段の昇降の一致度は「場所 t の段」別の集計で、それ以外は「実際の次場所の段」別です。

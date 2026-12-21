@@ -22,8 +22,8 @@ export const divJa = Object.fromEntries(DIVISIONS.map(d => [d.id, d.ja]));
 
 export const METRICS = [
   {id: "exact", ja: "完全一致率 (予想と実際が同じ位置)", fmt: ".1%", better: "high"},
-  {id: "w1", ja: "±1枠以内の率", fmt: ".1%", better: "high"},
-  {id: "mae", ja: "平均のずれ (枠)", fmt: ".2f", better: "low"},
+  {id: "w1", ja: "±0.5枚以内の率", fmt: ".1%", better: "high"},
+  {id: "mae", ja: "平均のずれ (枚)", fmt: ".2f", better: "low"},
   {id: "qwk", ja: "段内の順位の一致度 (ずれが大きいほど重く減点)", fmt: ".3f", better: "high"},
   {id: "k_div", ja: "昇降の一致度 (昇進/同じ/陥落)", fmt: ".3f", better: "high"},
 ];

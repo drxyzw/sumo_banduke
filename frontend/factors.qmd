@@ -7,7 +7,8 @@ execute:
 
 ```{ojs}
 import {DECADES, decJa, featJa} from "./lib/common.js"
-slopes = FileAttachment("data/slopes.csv").csv({typed: true})
+// データは半枚単位なので、傾き (half_ranks_per_net_win) と誤差 (se) を枚に直す (列名はそのまま)
+slopes = (await FileAttachment("data/slopes.csv").csv({typed: true})).map(d => ({...d, half_ranks_per_net_win: d.half_ranks_per_net_win / 2, se: d.se / 2}))
 importance = FileAttachment("data/importance.csv").csv({typed: true})
 REGIONS = [
   ["Sanyaku (S/K)", "関脇・小結"], ["Maegashira 1-5", "前頭1〜5枚目"], ["Maegashira 6-10", "前頭6〜10枚目"], ["Maegashira 11+", "前頭11枚目〜"],
@@ -26,7 +27,7 @@ regJa = Object.fromEntries(REGIONS)
 
 ## 勝ち越し1つあたり、番付はどれだけ動くか
 
-力士の「勝ち越し幅 (勝ち数 − 負け数) が1つ増えたとき、次場所の番付が何枠 (= 半枚) 上がるか」を、位置帯ごとに年代別に最小二乗で求めました。
+力士の「勝ち越し幅 (勝ち数 − 負け数) が1つ増えたとき、次場所の番付が何枚上がるか」を、位置帯ごとに年代別に最小二乗で求めました。
 値が大きいほど、成績の1勝が番付に強く反映されています。
 **幕下以下は取組が7番なので、1勝の重みが関取よりずっと大きく**なります (関取は15番)。
 
@@ -44,11 +45,11 @@ Plot.plot({
   width: Math.min(width, 1000), height: 560, marginLeft: 120, marginTop: 30,
   x: {domain: DECADES, tickFormat: decJa, label: null, axis: "top"},
   y: {domain: REGIONS.map(r => regJa[r[0]]), label: null},
-  color: {scheme: "YlGnBu", type: "sqrt", domain: [0, vmax], legend: true, label: "半枚(枠)/勝ち越し1"},
+  color: {scheme: "YlGnBu", type: "sqrt", domain: [0, vmax], legend: true, label: "枚/勝ち越し1"},
   marks: [
     Plot.cell(decSlopes, {x: "window", y: d => regJa[d.region], fill: "half_ranks_per_net_win", tip: true,
-      title: d => `${regJa[d.region]} ${decJa(d.window)}\n勝ち越し1つあたり ${d.half_ranks_per_net_win.toFixed(2)} 枠 (±${(1.96 * d.se).toFixed(2)})\nn=${d3.format(",")(d.n)}`}),
-    Plot.text(decSlopes, {x: "window", y: d => regJa[d.region], text: d => d.half_ranks_per_net_win.toFixed(1),
+      title: d => `${regJa[d.region]} ${decJa(d.window)}\n勝ち越し1つあたり ${d.half_ranks_per_net_win.toFixed(2)} 枚 (±${(1.96 * d.se).toFixed(2)})\nn=${d3.format(",")(d.n)}`}),
+    Plot.text(decSlopes, {x: "window", y: d => regJa[d.region], text: d => d.half_ranks_per_net_win.toFixed(2),
       fill: d => d.half_ranks_per_net_win > vmax * 0.55 ? "white" : "black", fontSize: 11})
   ]
 })
@@ -72,11 +73,11 @@ charts = selRegions.map((r, i) => {
     marks: [
       Plot.areaY(data, {x: "year", y1: d => d.half_ranks_per_net_win - 1.96 * d.se, y2: d => d.half_ranks_per_net_win + 1.96 * d.se, fill: colors[i % 10], fillOpacity: 0.18}),
       Plot.line(data, {x: "year", y: "half_ranks_per_net_win", stroke: colors[i % 10], strokeWidth: 2}),
-      Plot.tip(data, Plot.pointerX({x: "year", y: "half_ranks_per_net_win", title: d => `${d.window}\n${d.half_ranks_per_net_win.toFixed(2)} 枠 (n=${d.n})`}))
+      Plot.tip(data, Plot.pointerX({x: "year", y: "half_ranks_per_net_win", title: d => `${d.window}\n${d.half_ranks_per_net_win.toFixed(2)} 枚 (n=${d.n})`}))
     ]
   });
 })
-html`<p style="font-size:0.85rem;opacity:0.8">縦軸: 勝ち越し1つあたりの昇降 (枠)、横軸: 5年窓の中心の年、帯は95%の範囲。位置帯ごとに縦軸の幅が違います。</p>
+html`<p style="font-size:0.85rem;opacity:0.8">縦軸: 勝ち越し1つあたりの昇降 (枚)、横軸: 5年窓の中心の年、帯は95%の範囲。位置帯ごとに縦軸の幅が違います。</p>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1rem">${charts}</div>`
 ```
 
