@@ -37,4 +37,10 @@ format:
     toc-title: 目次
     code-fold: false
     page-layout: full
+    # 本文の最大幅を広げる (既定の約 850px だと広い画面で左右に大きな余白が残る)。目次は右の余白に置く
+    grid:
+      sidebar-width: 40px
+      body-width: 1800px
+      margin-width: 260px
+      gutter-width: 1.5rem
     fig-responsive: true
