@@ -21,6 +21,7 @@ table.bz td.n1 { background: rgba(230,159,0,0.25); }
 table.bz td.ms { background: rgba(213,94,0,0.30); }
 table.bz td.fx { font-style: italic; opacity: 0.8; }
 table.bz .sub { font-size: 0.72rem; opacity: 0.8; display: block; }
+table.bz .heya { font-size: 0.72rem; opacity: 0.8; margin-left: 0.4em; }
 .err { font-weight: 700; }
 .ctl { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 0.8rem; }
 

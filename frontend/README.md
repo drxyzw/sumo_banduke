@@ -24,6 +24,6 @@ python3 -m http.server -d frontend/_site 8000     # http://127.0.0.1:8000 で確
   (リポジトリの Settings > Pages > Source を "GitHub Actions" にする)。
 
 ## 構成
-- `index.qmd` 概要と精度の推移 / `factors.qmd` 時代別の要因 / `yokozuna-ozeki.qmd` 横綱・大関 / `explorer.qmd` 番付エクスプローラー / `method.qmd` 手法と限界
+- `index.qmd` 番付エクスプローラー (トップページ) / `overview.qmd` 概要と精度の推移 / `factors.qmd` 時代別の要因 / `yokozuna-ozeki.qmd` 横綱・大関 / `method.qmd` 手法と限界
 - `lib/common.js` モデル名・色・段名・位置コードの日本語表示 (全ページ共通。モデルの色は全ページで同じ)
 - `styles.css` 共通スタイル (ライト/ダーク両対応)

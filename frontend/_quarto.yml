@@ -13,13 +13,13 @@ website:
   navbar:
     left:
       - href: index.qmd
+        text: 番付エクスプローラー
+      - href: overview.qmd
         text: 概要・精度の推移
       - href: factors.qmd
         text: 時代別の要因
       - href: yokozuna-ozeki.qmd
         text: 横綱・大関
-      - href: explorer.qmd
-        text: 番付エクスプローラー
       - href: method.qmd
         text: 手法と限界
     right:

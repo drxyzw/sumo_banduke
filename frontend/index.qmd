@@ -1,230 +1,83 @@
 ---
-title: "大相撲 番付予想モデルの検証"
-subtitle: "前場所の成績から次場所の番付をどこまで当てられるか — モデルの精度は時代でどう変わったか"
+title: "番付エクスプローラー"
+subtitle: "前場所の成績から次場所の番付を予想 — 場所を選んで、実際の番付とモデルの予想を東西の枠ごとに見比べる"
 execute:
   echo: false
 ---
 
 ```{ojs}
-import {MODELS, MODEL_IDS, modelJa, modelColor, modelDash, modelBase, DIVISIONS, divJa, METRICS, metricById, DECADES, decJa, legend, bashoJa} from "./lib/common.js"
-metrics = FileAttachment("data/metrics.csv").csv({typed: true})
+import {modelJa, bashoJa, codeJa, codeRank, parseCode} from "./lib/common.js"
+explorer = FileAttachment("data/explorer.json").json()
 timeline = FileAttachment("data/timeline.csv").csv({typed: true})
-meta = FileAttachment("data/meta.json").json()
-slotcounts = FileAttachment("data/slotcounts.csv").csv({typed: true})
-refActual = FileAttachment("data/ref_actual_structure.csv").csv({typed: true})
 ```
 
-幕下以下を含む全力士について、**場所 t の成績から次場所 t+1 の番付位置を予想**し、実際の番付と比べた結果です
-(1965年1月場所〜${bashoJa(meta.last_target)} の各場所を、その場所より前のデータだけで学習して予想しています。実際の予想と同じ条件で、場所を1つずつ進めて評価する方法です)。
-横綱・大関の昇降や三役の昇進のように、時代とともに運用が変わる部分に注目して、**最良のモデルと効いている要因が時代でどう変わるか**を見るのが狙いです。
+幕下以下を含む全力士について、前場所までのデータだけで次場所の番付を予想するモデルを作り、1965年以降の各場所で実際の番付と比べました。精度の推移やモデルの比較は [概要・精度の推移](overview.qmd) にあります。
+
+選んだ場所の**幕内・十両**について、左が**実際の番付**、右が**予想した番付**です。予想は、前場所までの成績から各力士の次の位置を予測し、予測の順に**前場所までの情報から予想した枠** (地位・枚数・東西) へ割り当てたものです。右の番付は予想した枠の呼び名 (地位・枚数・東西) で並べるので、横綱〜小結の数の予想が違う場所では、左 (実際) と枠の数・呼び名が違います。
+右の色は、その枠に置いた力士の**ずれ** (枠 = 半枚) を表します: <span style="background:rgba(0,158,115,0.35);padding:0 .4rem">ぴったり</span>
+<span style="background:rgba(230,159,0,0.4);padding:0 .4rem">±1枠</span> <span style="background:rgba(213,94,0,0.45);padding:0 .4rem">2枠以上</span>
+<span style="font-style:italic;padding:0 .4rem;border:1px dashed gray">斜体</span> (左の実際の番付だけ) = 前場所に番付に載っていない力士の枠 (新規・再入幕・付出など。データの出どころが次場所の番付しか無いため、実際の位置のままにしています)。
+右の予想した番付には、そうした新しく載る力士の枠と、「番付外に落ちると予想しなかったが実際には載らなかった力士」(幽霊) の枠は表示していません (予想の枠の中では席を占めるため、実際の番付と見比べると行数が少なくなる場所があります)。
+ずれの符号は、**＋ = 実際より下に予想、− = 実際より上に予想**です。
 
 ::: {.note .warn}
-**次場所の番付の枠は、前場所までの情報から予想しています。** 横綱・大関・関脇・小結が何人になるか (張出を含む)、前頭の数、各段の人数は、
-前場所までの成績と、公式の各段の定員 (幕内・十両・幕下・三段目)、引退した力士の記録から予想します。次場所の番付を見て枠を決めてはいません。
-引退の記録に残っていないのに次場所に載らない力士 (番付外への転落) は、前場所までの記録から予想します。落ちると予想したのに実際は残った力士 (136人、採点した行の 0.05% 未満) は、採点から除いています。
-**近似が 2 つあります。** (1)  新弟子・付出・再入門 (番付外からの復帰) の力士は事前の発表で分かる情報ですが、この研究で使えるデータが**次場所の番付しか無い**ため、
-「誰が新しく載るか」とその位置だけを次場所の番付から取り、実際の位置に置いたままにしています (付出の位置は事前に発表され、新序は一番下に載るため)。その位置は予想していません。
-(2) 引退した力士は、データ提供元の月単位の記録 (多くは最後に出場した場所の月) で「次場所に載らない」と分かるものとして扱っています。本当に番付発表の前に公表されていたかは確かめられません (つまり引退は全て事前に分かるものとして扱う近似です)。
-詳しくは [手法と限界](method.qmd) を見てください。
+**枠の数は予想**: 張出の有無や各段の枠数は、前場所までの情報から予想したものです。新しく載る力士 (新弟子・付出・再入門) だけ、データの出どころが次場所の番付しか無いため、実際の位置のままにしています。
 :::
 
-## 要点
-
 ```{ojs}
-find = (model, division, config = "all") => metrics.find(d => d.config === config && d.model === model && d.division === division && d.decade === "all")
-mkAll = find("lgbm", "Makuuchi")
-jrAll = find("lgbm", "Juryo")
-mkStay = find("stay", "Makuuchi")
-allAll = find("lgbm", "all")
-card = (v, l) => `<div class="card-stat"><div class="v">${v}</div><div class="l">${l}</div></div>`
-html`<div class="cards">
-${card(d3.format(",")(meta.scored_rows), `採点した力士の遷移 (${meta.target_basho}場所。落ちると予想して実際は残った ${d3.format(",")(meta.evaluated_rows - meta.scored_rows)} 人を除く)`)}
-${card(d3.format(".1%")(mkAll.exact), "幕内: 予想が実際と同じ位置 (決定木の集まり)。据え置きは " + d3.format(".1%")(mkStay.exact))}
-${card(d3.format(".1%")(mkAll.w1), "幕内: ±1枠以内 (半枚以内のずれ)")}
-${card(d3.format(".2f")(mkAll.mae) + " 枠", "幕内: 平均のずれ (1枠=半枚)")}
-${card(d3.format(".1%")(jrAll.exact), "十両: 枠まで完全一致")}
-${card(d3.format(".3f")(allAll.k_div), "段の昇進・陥落の一致度 (全段。1に近いほど良い)")}
-</div>`
+bashoList = explorer.basho.map(d => d.b).reverse()
+viewof sel = Inputs.select(bashoList, {label: "場所", format: bashoJa, value: bashoList[0]})
+viewof mdl = Inputs.radio(["lgbm", "linear"], {label: "予想モデル", format: m => modelJa[m], value: "lgbm"})
+viewof dv = Inputs.radio(["Makuuchi", "Juryo"], {label: "段", format: d => ({Makuuchi: "幕内", Juryo: "十両"})[d], value: "Makuuchi"})
 ```
 
 ```{ojs}
-mk = m => find(m, "Makuuchi").exact
-html`<ul>
-<li>幕内・十両ではモデルの差がはっきり出ます。幕内の完全一致率は、据え置き ${d3.format(".0%")(mk("stay"))}、
-<b>単純な「勝ち越し幅に比例」</b> ${d3.format(".0%")(mk("net_fit"))}、<b>位置帯ごとに傾きを変えた線形</b> ${d3.format(".0%")(mk("region_slope"))}、
-<b>交互作用を持つ線形モデル</b> ${d3.format(".0%")(mk("linear"))}、<b>決定木の集まり (LightGBM)</b> ${d3.format(".0%")(mk("lgbm"))}、<b>決定木の多数決 (ランダムフォレスト)</b> ${d3.format(".0%")(mk("rf"))} と進みます。</li>
-<li>一方で、成績が同じ力士が何百人もいる<b>下位の段</b>では、どのモデルでも枠まで完全に当てるのは1割台以下です (幕下 ${d3.format(".0%")(find("lgbm", "Makushita").exact)}、三段目 ${d3.format(".0%")(find("lgbm", "Sandanme").exact)}、序二段 ${d3.format(".0%")(find("lgbm", "Jonidan").exact)}、LightGBM)。
-同じ成績の中の並びは、成績以外の事情で決まる部分が大きいためだと考えられます。</li>
-</ul>`
-```
-
-
-- 「完全一致」は厳しい指標なので、**順位の一致度** (ずれの大きさを加味)、**段の昇降の一致度** (昇進・陥落などの境界の当たり外れ) も併記しています。
-
-## 枠の数の予想は当たるか
-
-横綱・大関・関脇・小結の数と、各段の人数を、次場所を見ずに予想して、実際の番付と比べた結果です (地位ルールを使った場合)。
-「一致」は予想と実際の数が同じ場所の割合、人数は1場所あたりの平均のずれ (人) です。
-
-```{ojs}
-scRows = slotcounts.filter(d => d.status === "rules")
-scFmt = d3.format(".0%")
-Inputs.table(scRows.map(d => ({"年代": d.decade === "all" ? "全期間" : decJa(d.decade), "場所数": d.n,
-  "横綱の数が一致": scFmt(d.exact_Yokozuna), "大関": scFmt(d.exact_Ozeki), "関脇": scFmt(d.exact_Sekiwake), "小結": scFmt(d.exact_Komusubi),
-  "前頭の数": scFmt(d.exact_Maegashira), "幕下の人数のずれ": d3.format(".1f")(d.mae_n_Makushita), "序二段のずれ": d3.format(".1f")(d.mae_n_Jonidan),
-  "序ノ口のずれ": d3.format(".1f")(d.mae_n_Jonokuchi)})), {layout: "auto"})
-```
-
-::: {.note}
-関脇・小結の数は、過去の場所だけを見て「当たりの多かった決め方」を選び直す方式で、過去の場所の記録は 1958 年からあるので、評価の最初の場所から選び直せます (張出の時代の当たり方は 1990 年代が一番低めです)。
-幕内・十両・幕下・三段目の人数は、その時期の公式の定員 (以内) をそのまま置き、序二段と序ノ口は載る力士の総数から分けています。
-参考: 次場所の実際の枠の並び (次場所の番付を見ないと分からない情報) に入れた場合の、決定木の集まり (LightGBM) の全段・全期間の完全一致は ${d3.format(".1%")(refActual.find(d => d.model === "lgbm").exact)} で、
-予想した枠では ${d3.format(".1%")(find("lgbm", "all").exact)} です (同じ全段・全期間どうしの比較で、幕内だけの数字ではありません)。
-:::
-
-## モデルの精度の推移
-
-```{ojs}
-viewof division = Inputs.select(DIVISIONS.map(d => d.id), {label: "段", format: id => divJa[id], value: "Makuuchi"})
-viewof metric = Inputs.select(METRICS.map(m => m.id), {label: "指標", format: id => metricById[id].ja, value: "exact"})
-viewof cfg = Inputs.radio(["all", "r10"], {label: "学習データ", format: c => c === "all" ? "過去すべて (拡張窓)" : "直近10年だけ", value: "all"})
+bz = explorer.basho.find(d => d.b === sel)
+player = i => { const a = bz.p[i]; return {name: a[0], kanji: a[1], heya: a[2], t: a[3], w: a[4], l: a[5], ab: a[6], act: a[7], el: a[8], en: a[9]}; }
+inDiv = code => { const p = parseCode(code); return dv === "Makuuchi" ? ["Y", "O", "S", "K", "M"].includes(p.cls) : p.cls === "J"; }
+actSlots = bz.s.filter(s => inDiv(s[0])).map(s => ({slot: s[0], a: player(s[1])}))
+predSlots = bz.q[mdl].filter(s => inDiv(s[0])).map(s => ({slot: s[0], p: player(s[1])}))
+errOf = p => mdl === "lgbm" ? p.el : p.en
+sideCode = (list, lv, side) => list.find(s => codeRank(s.slot) === lv && parseCode(s.slot).side === side)
+levelsOf = list => Array.from(new Set(list.map(s => codeRank(s.slot))))
+fmtRec = p => p.t ? `前場所 ${codeJa(p.t)} ${p.w}-${p.l}${p.ab ? `-${p.ab}休` : ""}` : "前場所は番付外"
+nm = p => p.kanji || p.name
+subName = p => p.heya || ""
 ```
 
 ```{ojs}
 //| echo: false
-modelsShown = cfg === "all" ? MODEL_IDS : MODEL_IDS.filter(m => m !== "stay" && m !== "net_half")
-decData = metrics.filter(d => d.config === cfg && d.division === division && d.decade !== "all" && d.model != null && d[metric] != null)
-isLow = metricById[metric].better === "low"
-mfmt = d3.format(metricById[metric].fmt)
-yDom = d3.extent(decData, d => d[metric])
-html`<div class="legend">${legend(modelsShown)}</div>`
+tl = timeline.filter(d => String(d.basho) === sel && d.model === mdl && d.division === (dv === "Makuuchi" ? "Makuuchi" : "Juryo"))[0]
+cont = predSlots.filter(s => s.p.t)   // 前場所に載っていた力士の枠だけを評価
+exactN = cont.filter(s => errOf(s.p) === 0).length
+html`<p><b>${bashoJa(sel)} ${dv === "Makuuchi" ? "幕内" : "十両"}</b> — 予想がぴったりの力士: <b>${exactN} / ${cont.length}</b>
+(${d3.format(".0%")(exactN / Math.max(1, cont.length))})、±1枠以内: <b>${cont.filter(s => Math.abs(errOf(s.p)) <= 1).length} / ${cont.length}</b>。
+${tl ? `(参考: この場所の${dv === "Makuuchi" ? "幕内" : "十両"}の、実際にその段に入った力士についての集計では、ぴったり ${d3.format(".1%")(tl.exact)}、平均のずれ ${tl.mae.toFixed(2)}枠。ここで数える対象 (予想した段に入れた力士) とは少し違います)` : ""}</p>
+<p style="font-size:.9rem">予想した ${dv === "Makuuchi" ? "幕内" : "十両"} は ${predSlots.length} 枠、実際は ${actSlots.length} 枠です。</p>`
 ```
 
 ```{ojs}
-Plot.plot({
-  width: Math.min(width, 900), height: 420, marginRight: 90, marginLeft: 55,
-  x: {domain: DECADES, label: null, tickFormat: decJa},
-  y: {label: metricById[metric].ja, grid: true, tickFormat: metricById[metric].fmt.includes("%") ? "%" : undefined, zero: metric === "mae"},
-  marks: [
-    ...modelsShown.flatMap(mid => {
-      const data = decData.filter(d => d.model === mid);
-      const base = modelBase[mid];
-      return [
-        Plot.line(data, {x: "decade", y: metric, stroke: modelColor[mid], strokeWidth: base ? 1.5 : 2.5, strokeDasharray: modelDash[mid]}),
-        Plot.dot(data, {x: "decade", y: metric, fill: modelColor[mid], r: base ? 2.5 : 4,
-          title: d => `${modelJa[mid]}\n${decJa(d.decade)}: ${mfmt(d[metric])}\n(n=${d3.format(",")(d.n)})`, tip: true}),
-        ...(base ? [] : [Plot.text(data.slice(-1), {x: "decade", y: metric, text: () => modelJa[mid], fill: modelColor[mid], dx: 8, textAnchor: "start", fontSize: 11})])
-      ];
-    })
-  ]
-})
-```
-
-::: {.note}
-指標の読み方: 3つの指標はどれも「予想した番付での位置」と「実際の番付での位置」の差 (東西を区別した半枚単位、1枠 = 半枚) で測ります。
-完全一致率は差が 0 (同じ位置) の割合です。たとえば予想が「関脇2東」、実際が「小結1東」でも、番付上で同じ位置なら一致に数えます (地位・枚数・東西の呼び名まで同じ割合で数えると 11.1% で、位置で数えると 12.0% です。LightGBM、全段)。±1枠は差が 1枠以内の割合、平均のずれは差の平均です。同じ位置の力士は必ず ±1枠以内に入ります。
-番付の枠の数が予想と違うと、その下の力士の位置が全員ずれるので、枠の数の予想の誤りもここに現れます。
-「順位の一致度」は段内の順位がどれだけ合っているか (ずれが大きいほど重く減点)、「段の昇降の一致度」は昇進・陥落などの分類が偶然を除いてどれだけ合っているかで、どちらも 1 に近いほど良いです。
-段の昇降の一致度は「場所 t の段」別の集計で、それ以外は「実際の次場所の段」別です。
-:::
-
-## 場所ごとの推移 (移動平均)
-
-```{ojs}
-viewof tdiv = Inputs.select(["Makuuchi", "Juryo", "Makushita", "all"], {label: "段", format: id => divJa[id], value: "Makuuchi"})
-viewof tmetric = Inputs.select(["exact", "w1", "mae"], {label: "指標", format: id => metricById[id].ja, value: "exact"})
-viewof tk = Inputs.range([1, 36], {label: "移動平均の場所数", step: 1, value: 12})
-viewof tmodels = Inputs.checkbox(MODEL_IDS, {label: "モデル", format: id => modelJa[id], value: ["stay", "net_fit", "linear", "lgbm", "rf"]})
-```
-
-```{ojs}
-tdata = timeline.filter(d => d.division === tdiv && tmodels.includes(d.model))
-  .map(d => ({...d, date: new Date(Math.floor(d.basho / 100), (d.basho % 100) - 1, 1)}))
-Plot.plot({
-  width: Math.min(width, 1000), height: 400, marginLeft: 55,
-  x: {label: null, type: "time"},
-  y: {label: metricById[tmetric].ja, grid: true, tickFormat: metricById[tmetric].fmt.includes("%") ? "%" : undefined, zero: tmetric === "mae"},
-  marks: tmodels.map(mid => Plot.lineY(tdata.filter(d => d.model === mid),
-    Plot.windowY({k: tk, reduce: "mean"}, {x: "date", y: tmetric, stroke: modelColor[mid], strokeWidth: modelBase[mid] ? 1.4 : 2.2, strokeDasharray: modelDash[mid]})))
-})
-```
-
-```{ojs}
-html`<div class="legend">${legend(tmodels)}</div>`
-```
-
-## 各時代で最良のモデル
-
-```{ojs}
-viewof bmetric = Inputs.select(["exact", "w1", "mae", "qwk", "k_div"], {label: "指標", format: id => metricById[id].ja, value: "exact"})
-```
-
-```{ojs}
-bestRows = {
-  const low = metricById[bmetric].better === "low";
-  const out = [];
-  for (const div of DIVISIONS.map(d => d.id)) {
-    for (const dec of DECADES) {
-      const c = metrics.filter(d => d.config === "all" && d.division === div && d.decade === dec && d[bmetric] != null);
-      if (!c.length) continue;
-      const best = low ? d3.least(c, d => d[bmetric]) : d3.greatest(c, d => d[bmetric]);
-      out.push({div: divJa[div], dec, model: best.model, value: best[bmetric]});
-    }
-  }
-  return out;
+actCell = s => s ? `<td><b title="${s.a.name}">${nm(s.a)}</b>${subName(s.a) ? `<span class="heya">${subName(s.a)}</span>` : ""}<span class="sub">${fmtRec(s.a)}</span></td>` : `<td></td>`
+predCell = s => {
+  if (!s) return `<td></td>`;
+  const p = s.p, fixed = !p.t, e = errOf(p);
+  const cls = fixed ? "fx" : e === 0 ? "ex" : Math.abs(e) <= 1 ? "n1" : "ms";
+  const where = !fixed && e !== 0 ? ` (実際: ${p.act ? codeJa(p.act) : "番付外"})` : "";
+  const tag = fixed ? `<span class="sub">枠は実際のまま (前場所は番付外)</span>` : `<span class="sub err">${e === 0 ? "ぴったり" : (e > 0 ? "＋" : "−") + Math.abs(e) + "枠"}${where}</span>`;
+  return `<td class="${cls}"><b title="${p.name}">${nm(p)}</b>${tag}</td>`;
 }
-Plot.plot({
-  width: Math.min(width, 900), height: 300, marginLeft: 70,
-  x: {domain: DECADES, label: null, tickFormat: decJa}, y: {domain: DIVISIONS.map(d => divJa[d.id]), label: null},
-  marks: [
-    Plot.cell(bestRows, {x: "dec", y: "div", fill: d => modelColor[d.model], tip: true,
-      title: d => `${d.div} ${decJa(d.dec)}\n最良: ${modelJa[d.model]} (${d3.format(metricById[bmetric].fmt)(d.value)})`}),
-    Plot.text(bestRows, {x: "dec", y: "div", text: d => ({stay: "据置", net_half: "半枚", net_fit: "線形1本", region_slope: "位置帯", linear: "線形", lgbm: "木 LGBM", rf: "木 RF"})[d.model], fill: "white", fontSize: 11, fontWeight: 600})
-  ]
-})
+table = (list, cellFn) => `<table class="bz"><thead><tr><th></th><th>東</th><th>西</th></tr></thead><tbody>${levelsOf(list).map(lv => `<tr><td class="rk">${lv}</td>${cellFn(sideCode(list, lv, "E"))}${cellFn(sideCode(list, lv, "W"))}</tr>`).join("")}</tbody></table>`
+html`<div class="banzuke-wrap">
+<div><h4>実際の番付</h4>${table(actSlots, actCell)}</div>
+<div><h4>予想した番付 (${modelJa[mdl]})</h4>${table(predSlots, predCell)}</div>
+</div>`
 ```
 
-```{ojs}
-html`<div class="legend">${legend(["linear", "lgbm", "rf", "region_slope", "net_fit"])}</div>`
-bestMk = DECADES.map(dec => {
-  const c = metrics.filter(d => d.config === "all" && d.division === "Makuuchi" && d.decade === dec && d.exact != null);
-  const b = d3.greatest(c, d => d.exact);
-  return `${decJa(dec)}: ${modelJa[b.model]} (${d3.format(".1%")(b.exact)})`;
-})
-html`<p>幕内の完全一致率で見た各年代の最良モデル — ${bestMk.join(" / ")}</p>`
-```
+### 見方のヒント
 
-```{ojs}
-dm = (m, dec) => metrics.find(d => d.config === "all" && d.model === m && d.division === "Makuuchi" && d.decade === dec).exact
-html`<div class="note"><b>読み取れること (幕内・十両)</b>: 最良のモデルは、ほとんどの年代で決定木の集まり (LightGBM) か決定木の多数決 (ランダムフォレスト) です。
-線形モデルは1960年代には木のモデルと互角でしたが (幕内 ${d3.format(".1%")(dm("linear", "1960s"))} 対 ${d3.format(".1%")(dm("lgbm", "1960s"))})、
-近年は差が開きます (2020年代: 線形 ${d3.format(".1%")(dm("linear", "2020s"))}、決定木の集まり ${d3.format(".1%")(dm("lgbm", "2020s"))})。
-位置や勝ち越し幅の効き方が単純な直線で表しにくくなっている (または時代で変わっている) ことを示唆しますが、原因までは検証していません。
-学習に使う期間は、線形では直近10年だけの方が良く、木のモデルでは過去すべてを使う方が幕内・十両で良い結果でした (下の図)。</div>`
-```
+- 左の力士の下に出ている「前場所 …」は、**予想の材料になった前場所の地位と成績** (勝-負-休) です。
+- 右で色が付いている力士の「(実際: …)」は、その力士が実際に収まった位置です。**幕内の下位や十両に落ちた力士を、予想では幕内に残した**ようなずれが、赤系で現れます。
+- 横綱・大関は予測モデルでなくルール (前場所の勝ち星順) で並べているので、ほとんどがぴったりになります。関脇・小結・前頭の中位以降が最も難しい部分です。
+- 力士の名前は、その場所に使っていた名前です。漢字は幕内・十両とも星取表から取っています (対応づけできなかった一部は、同じ力士の別の場所の表記で補っています。関取経験のない幕下力士が予想で十両に入った場合など、漢字が見つからないごく一部はローマ字から機械的に起こしたカタカナです)。ローマ字表記は名前にマウスを乗せると出ます。名前の後ろは所属部屋です (幕内のみ)。
 
-## 学習期間: 過去すべて vs 直近10年
-
-直近10年だけで学習したときの完全一致率から、過去すべてで学習したときの値を引いた差です。**正なら「直近10年だけ」のほうが良い**ことを表します。
-
-```{ojs}
-winData = ["linear", "lgbm", "rf"].flatMap(m => ["Makuuchi", "Juryo", "Makushita", "Sandanme", "Jonidan", "Jonokuchi"].map(div => {
-  const a = metrics.find(d => d.config === "all" && d.model === m && d.division === div && d.decade === "all");
-  const r = metrics.find(d => d.config === "r10" && d.model === m && d.division === div && d.decade === "all");
-  return {model: m, division: div, delta: r.exact - a.exact, all: a.exact, r10: r.exact};
-}))
-Plot.plot({
-  width: Math.min(width, 900), height: 320, marginBottom: 20,
-  x: {axis: null}, fx: {label: null, domain: ["Makuuchi", "Juryo", "Makushita", "Sandanme", "Jonidan", "Jonokuchi"], tickFormat: id => divJa[id]},
-  y: {label: "完全一致率の差 (直近10年 − 過去すべて)", tickFormat: "+%", grid: true},
-  marks: [Plot.barY(winData, {fx: "division", x: "model", y: "delta", fill: d => modelColor[d.model], tip: true,
-    title: d => `${divJa[d.division]} ${modelJa[d.model]}\n過去すべて ${d3.format(".1%")(d.all)} → 直近10年 ${d3.format(".1%")(d.r10)}`}),
-    Plot.ruleY([0])]
-})
-```
-
-```{ojs}
-html`<div class="legend">${legend(["linear", "lgbm", "rf"])}</div>`
-```
-
-次: [時代別の要因](factors.qmd) / [横綱・大関](yokozuna-ozeki.qmd) / [番付エクスプローラー](explorer.qmd) / [手法と限界](method.qmd)
+次: [概要・精度の推移](overview.qmd)
